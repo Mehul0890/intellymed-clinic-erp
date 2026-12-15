@@ -1,0 +1,27 @@
+# Dependencies & Virtual Environments
+node_modules/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Build & Installer Artifacts
+frontend/dist/
+electron/dist-installer/
+
+# Runtime Databases & Uploads
+*.db
+*.sqlite
+*.sqlite3
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/backups/*
+!backend/backups/.gitkeep
+
+# Environment & IDE
+.env
+.env.*
+.vercel
+.DS_Store
+Thumbs.db
