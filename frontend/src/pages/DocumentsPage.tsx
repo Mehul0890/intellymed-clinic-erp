@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { FolderOpen, Upload, Download, Trash2, Search, File } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FolderOpen, Upload, Download, Trash2, Search, File, X } from 'lucide-react';
 import { api, downloadFile } from '../services/api';
 import { ClinicDocument, Patient } from '../types';
 import { ConfirmDialog, EmptyState, Modal } from '../components/ui/DesignSystem';
@@ -15,6 +15,7 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({ patients, onNotify
   const [docs, setDocs] = useState<ClinicDocument[]>([]);
   const [folder, setFolder] = useState('All');
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'newest' | 'title_az' | 'size_desc'>('newest');
   const [openUpload, setOpenUpload] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ClinicDocument | null>(null);
   const [saving, setSaving] = useState(false);
@@ -39,6 +40,22 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({ patients, onNotify
   useEffect(() => {
     load();
   }, [folder, search]);
+
+  const hasActiveFilters = folder !== 'All' || search.trim() !== '';
+
+  const resetFilters = () => {
+    setFolder('All');
+    setSearch('');
+    setSortBy('newest');
+  };
+
+  const sortedDocs = useMemo(() => {
+    return [...docs].sort((a, b) => {
+      if (sortBy === 'title_az') return a.title.localeCompare(b.title);
+      if (sortBy === 'size_desc') return b.file_size - a.file_size;
+      return b.id - a.id;
+    });
+  }, [docs, sortBy]);
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,26 +128,64 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({ patients, onNotify
             </button>
           ))}
         </div>
-        <div className="relative min-w-[200px]">
-          <Search className="absolute left-3.5 top-2.5 h-3.5 w-3.5 text-clinic-muted" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search documents..."
-            className="w-full rounded-full bg-white py-2 pl-9 pr-4 text-xs focus:outline-none"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px]">
+            <Search className="absolute left-3.5 top-2.5 h-3.5 w-3.5 text-clinic-muted" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search documents..."
+              className="w-full rounded-full bg-white py-2 pl-9 pr-8 text-xs focus:outline-none"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Clear document search"
+                className="absolute right-2.5 top-2 rounded-full p-0.5 text-clinic-muted hover:text-clinic-black"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <select
+            aria-label="Sort documents"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            className="rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-clinic-black"
+          >
+            <option value="newest">Newest First</option>
+            <option value="title_az">Title A–Z</option>
+            <option value="size_desc">Largest File</option>
+          </select>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="rounded-full bg-white px-3 py-2 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
+            >
+              Clear filters
+            </button>
+          )}
         </div>
       </div>
 
-      {docs.length === 0 ? (
+      {sortedDocs.length === 0 ? (
         <EmptyState
           icon={<FolderOpen className="h-6 w-6" />}
           title="No documents in this folder"
-          description="Upload PDFs, images, consent forms, or billing files to store securely."
+          description="Upload PDFs, images, consent forms, or clear your folder/search filters."
+          action={
+            hasActiveFilters ? (
+              <button type="button" onClick={resetFilters} className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white">
+                Clear Filters
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {docs.map((d) => (
+          {sortedDocs.map((d) => (
             <div key={d.id} className="flex flex-col justify-between rounded-3xl bg-clinic-surface p-5 space-y-3">
               <div className="flex items-start gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-clinic-blueSoft">

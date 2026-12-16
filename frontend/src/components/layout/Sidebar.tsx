@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   LayoutGrid,
   Calendar,
@@ -70,6 +70,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
 }) => {
   const brandWord = clinicName.split(' ')[0].toLowerCase() || 'intelly';
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen, onCloseMobile]);
 
   const handleSelect = (key: ModuleKey) => {
     onSelectModule(key);

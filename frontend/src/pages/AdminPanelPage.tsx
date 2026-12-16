@@ -9,6 +9,7 @@ import {
   UserCheck,
   UserX,
   Activity,
+  X,
 } from 'lucide-react';
 import { api, downloadFile } from '../services/api';
 import { AdminStats, SecurityEvent, User } from '../types';
@@ -76,6 +77,21 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({ currentUser, onN
     } finally {
       setSaving(false);
     }
+  };
+
+  const hasActiveFilters =
+    search.trim() !== '' ||
+    verifiedFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    dateFrom !== '' ||
+    dateTo !== '';
+
+  const resetFilters = () => {
+    setSearch('');
+    setVerifiedFilter('all');
+    setStatusFilter('all');
+    setDateFrom('');
+    setDateTo('');
   };
 
   if (currentUser.role !== 'admin') {
@@ -146,8 +162,18 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({ currentUser, onN
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by full name, email, or UID..."
-            className="w-full rounded-full bg-white py-2 pl-10 pr-4 text-xs font-medium focus:outline-none"
+            className="w-full rounded-full bg-white py-2 pl-10 pr-8 text-xs font-medium focus:outline-none"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Clear user search"
+              className="absolute right-2.5 top-2 rounded-full p-0.5 text-clinic-muted hover:text-clinic-black"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         <select
@@ -188,6 +214,20 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({ currentUser, onN
             className="rounded-full bg-white px-3 py-1.5 text-xs"
           />
         </div>
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
+          >
+            Clear filters
+          </button>
+        )}
+
+        <span className="text-xs font-medium text-clinic-muted">
+          Showing {users.length} user(s)
+        </span>
       </div>
 
       {/* Users Table (Zero password hashes or OTPs displayed) */}

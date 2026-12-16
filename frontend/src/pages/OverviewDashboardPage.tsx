@@ -106,9 +106,10 @@ export const OverviewDashboardPage: React.FC<OverviewDashboardPageProps> = ({
 
       {/* Top Metrics Strip (Real database values — starts at 0) */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div
+        <button
+          type="button"
           onClick={() => onNavigate('billing')}
-          className="cursor-pointer rounded-2xl bg-clinic-surface p-4 transition hover:bg-clinic-surfaceHover"
+          className="text-left cursor-pointer rounded-2xl bg-clinic-surface p-4 transition hover:bg-clinic-surfaceHover"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-clinic-muted">
             <span>Total Revenue</span>
@@ -117,11 +118,12 @@ export const OverviewDashboardPage: React.FC<OverviewDashboardPageProps> = ({
           <div className="mt-2 text-2xl font-extrabold text-clinic-black">
             {currencySymbol}{totalRevenue.toLocaleString(undefined, { maximumFractionDigits: 2 })}
           </div>
-        </div>
+        </button>
 
-        <div
+        <button
+          type="button"
           onClick={() => onNavigate('payments')}
-          className="cursor-pointer rounded-2xl bg-clinic-surface p-4 transition hover:bg-clinic-surfaceHover"
+          className="text-left cursor-pointer rounded-2xl bg-clinic-surface p-4 transition hover:bg-clinic-surfaceHover"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-clinic-muted">
             <span>Pending Balances</span>
@@ -130,11 +132,12 @@ export const OverviewDashboardPage: React.FC<OverviewDashboardPageProps> = ({
           <div className="mt-2 text-2xl font-extrabold text-clinic-black">
             {currencySymbol}{pending.toLocaleString(undefined, { maximumFractionDigits: 2 })}
           </div>
-        </div>
+        </button>
 
-        <div
+        <button
+          type="button"
           onClick={() => onNavigate('schedule')}
-          className="cursor-pointer rounded-2xl bg-clinic-surface p-4 transition hover:bg-clinic-surfaceHover"
+          className="text-left cursor-pointer rounded-2xl bg-clinic-surface p-4 transition hover:bg-clinic-surfaceHover"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-clinic-muted">
             <span>Today&apos;s Appointments</span>
@@ -143,11 +146,12 @@ export const OverviewDashboardPage: React.FC<OverviewDashboardPageProps> = ({
           <div className="mt-2 text-2xl font-extrabold text-clinic-black">
             {todaysAppointments}
           </div>
-        </div>
+        </button>
 
-        <div
+        <button
+          type="button"
           onClick={() => onNavigate('patients')}
-          className="cursor-pointer rounded-2xl bg-clinic-surface p-4 transition hover:bg-clinic-surfaceHover"
+          className="text-left cursor-pointer rounded-2xl bg-clinic-surface p-4 transition hover:bg-clinic-surfaceHover"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-clinic-muted">
             <span>Total Patients</span>
@@ -156,7 +160,7 @@ export const OverviewDashboardPage: React.FC<OverviewDashboardPageProps> = ({
           <div className="mt-2 text-2xl font-extrabold text-clinic-black">
             {totalPatients}
           </div>
-        </div>
+        </button>
       </div>
 
       {isBrandNewWorkspace ? (

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { FlaskConical, Plus, Download, Trash2, Paperclip } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FlaskConical, Plus, Download, Trash2, Paperclip, Search, X } from 'lucide-react';
 import { api, downloadFile } from '../services/api';
 import { Patient, TestResult } from '../types';
 import { ConfirmDialog, EmptyState, Modal, StatusBadge } from '../components/ui/DesignSystem';
@@ -16,6 +16,10 @@ export const TestResultsPage: React.FC<TestResultsPageProps> = ({
   onNotify,
 }) => {
   const [results, setResults] = useState<TestResult[]>([]);
+  const [search, setSearch] = useState(globalSearch);
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [formError, setFormError] = useState('');
   const [openAdd, setOpenAdd] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TestResult | null>(null);
   const [saving, setSaving] = useState(false);
@@ -38,15 +42,43 @@ export const TestResultsPage: React.FC<TestResultsPageProps> = ({
   };
 
   useEffect(() => {
+    setSearch(globalSearch);
     load(globalSearch);
   }, [globalSearch]);
 
+  const hasActiveFilters = search.trim() !== '' || categoryFilter !== 'All' || statusFilter !== 'All';
+
+  const resetFilters = () => {
+    setSearch('');
+    setCategoryFilter('All');
+    setStatusFilter('All');
+  };
+
+  const filteredResults = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return results.filter((tr) => {
+      if (categoryFilter !== 'All' && tr.category !== categoryFilter) return false;
+      if (statusFilter !== 'All' && tr.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${tr.test_code} ${tr.test_name} ${tr.patient_name || ''} ${tr.patient_code || ''} ${tr.result_summary}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [results, search, categoryFilter, statusFilter]);
+
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError('');
+    const targetPatient = patientId || patients[0]?.id;
+    if (!targetPatient) {
+      setFormError('Please select a patient first.');
+      return;
+    }
     setSaving(true);
     try {
       const fd = new FormData();
-      fd.append('patient_id', String(patientId || patients[0]?.id));
+      fd.append('patient_id', String(targetPatient));
       fd.append('test_name', testName);
       fd.append('category', category);
       fd.append('result_summary', resultSummary);
@@ -94,6 +126,7 @@ export const TestResultsPage: React.FC<TestResultsPageProps> = ({
         <button
           type="button"
           onClick={() => {
+            setFormError('');
             setPatientId(patients[0]?.id || 0);
             setOpenAdd(true);
           }}
@@ -103,15 +136,81 @@ export const TestResultsPage: React.FC<TestResultsPageProps> = ({
         </button>
       </div>
 
-      {results.length === 0 ? (
+      <div className="flex flex-wrap items-center gap-2.5 rounded-2xl bg-clinic-surface p-3">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="absolute left-3.5 top-2.5 h-3.5 w-3.5 text-clinic-muted" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search test code, test name, patient, or summary..."
+            className="w-full rounded-full bg-white py-1.5 pl-9 pr-8 text-xs font-medium focus:outline-none"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Clear test results search"
+              className="absolute right-2.5 top-1.5 rounded-full p-0.5 text-clinic-muted hover:text-clinic-black"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+        <select
+          aria-label="Filter by test category"
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+        >
+          <option value="All">All Categories</option>
+          <option value="Laboratory">Laboratory</option>
+          <option value="Blood Chemistry">Blood Chemistry</option>
+          <option value="Cardiology">Cardiology</option>
+          <option value="Radiology">Radiology</option>
+          <option value="Pathology">Pathology</option>
+        </select>
+        <select
+          aria-label="Filter by test status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+        >
+          <option value="All">All Statuses</option>
+          <option value="Completed">Completed</option>
+          <option value="Reviewed">Reviewed</option>
+          <option value="Pending">Pending</option>
+        </select>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
+          >
+            Clear filters
+          </button>
+        )}
+        <span className="text-xs font-medium text-clinic-muted">
+          Showing {filteredResults.length} of {results.length}
+        </span>
+      </div>
+
+      {filteredResults.length === 0 ? (
         <EmptyState
           icon={<FlaskConical className="h-6 w-6" />}
           title="No test results found"
-          description="Upload laboratory or imaging test reports with optional PDF attachments."
+          description="Upload laboratory or imaging test reports or clear active filters."
+          action={
+            hasActiveFilters ? (
+              <button type="button" onClick={resetFilters} className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white">
+                Clear Filters
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {results.map((tr) => (
+          {filteredResults.map((tr) => (
             <div key={tr.id} className="rounded-3xl bg-clinic-surface p-5 space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -156,10 +255,16 @@ export const TestResultsPage: React.FC<TestResultsPageProps> = ({
 
       <Modal open={openAdd} onClose={() => setOpenAdd(false)} title="Upload Test Report">
         <form onSubmit={handleUpload} className="space-y-3.5">
+          {formError && (
+            <div className="rounded-2xl bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold">Patient *</label>
               <select required value={patientId} onChange={(e) => setPatientId(Number(e.target.value))} className="w-full rounded-2xl border border-clinic-border bg-white px-3.5 py-2 text-sm">
+                <option value={0}>Select patient...</option>
                 {patients.map((p) => (
                   <option key={p.id} value={p.id}>{p.full_name} ({p.patient_code})</option>
                 ))}

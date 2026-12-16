@@ -55,10 +55,26 @@ export const InvoiceBuilderModal: React.FC<InvoiceBuilderModalProps> = ({
   const [items, setItems] = useState<InvoiceItem[]>([
     { description: 'Routine Consultation', category: 'Consultation', quantity: 1, unit_price: 150, total: 150 },
   ]);
+  const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const resetBuilderFields = () => {
+    const firstP = patients[0];
+    setPatientId(firstP?.id || 0);
+    setBillingType('In-clinic');
+    setRecipient(firstP?.full_name || '');
+    setDueDate(new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
+    setDiscountPercent(0);
+    setTaxPercent(defaultTaxPercent);
+    setStatus('Requested');
+    setNotes('');
+    setItems([{ description: 'Routine Consultation', category: 'Consultation', quantity: 1, unit_price: 150, total: 150 }]);
+    setFormError('');
+  };
 
   useEffect(() => {
     if (!open) return;
+    setFormError('');
     if (editInvoice) {
       setPatientId(editInvoice.patient_id);
       setBillingType(editInvoice.billing_type);
@@ -142,7 +158,16 @@ export const InvoiceBuilderModal: React.FC<InvoiceBuilderModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!patientId || items.length === 0) return;
+    setFormError('');
+    if (!patientId) {
+      setFormError('Please select a patient first (create one in Patients Directory if needed).');
+      return;
+    }
+    const validItems = items.filter((it) => it.description.trim() !== '');
+    if (validItems.length === 0) {
+      setFormError('Please add at least one service line item with a description.');
+      return;
+    }
     setSubmitting(true);
     try {
       await onSave({
@@ -156,14 +181,16 @@ export const InvoiceBuilderModal: React.FC<InvoiceBuilderModalProps> = ({
         tax_percent: Number(taxPercent) || 0,
         status,
         notes,
-        items: items.map((it) => ({
-          description: it.description,
+        items: validItems.map((it) => ({
+          description: it.description.trim(),
           category: it.category || 'General',
           quantity: Number(it.quantity) || 1,
           unit_price: Number(it.unit_price) || 0,
         })),
       });
       onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save invoice');
     } finally {
       setSubmitting(false);
     }
@@ -178,6 +205,11 @@ export const InvoiceBuilderModal: React.FC<InvoiceBuilderModalProps> = ({
       maxWidth="max-w-3xl"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        {formError && (
+          <div className="rounded-2xl bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+            {formError}
+          </div>
+        )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-semibold text-clinic-charcoal">Patient *</label>
@@ -400,22 +432,35 @@ export const InvoiceBuilderModal: React.FC<InvoiceBuilderModalProps> = ({
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full bg-clinic-surface px-5 py-2.5 text-sm font-semibold text-clinic-black"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="inline-flex items-center gap-2 rounded-full bg-clinic-black px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-clinic-charcoal disabled:opacity-50"
-          >
-            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-            {editInvoice ? 'Save Changes' : 'Save Invoice'}
-          </button>
+        <div className="flex flex-wrap justify-between gap-2 pt-2">
+          {!editInvoice ? (
+            <button
+              type="button"
+              onClick={resetBuilderFields}
+              className="rounded-full border border-clinic-border bg-white px-4 py-2.5 text-xs font-semibold text-clinic-muted hover:text-clinic-black"
+            >
+              Reset Form
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-full bg-clinic-surface px-5 py-2.5 text-sm font-semibold text-clinic-black hover:bg-clinic-surfaceHover"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center gap-2 rounded-full bg-clinic-black px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-clinic-charcoal disabled:opacity-50"
+            >
+              {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              {editInvoice ? 'Save Changes' : 'Save Invoice'}
+            </button>
+          </div>
         </div>
       </form>
     </Modal>
@@ -437,6 +482,15 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   onDownloadPdf,
   onRecordPayment,
 }) => {
+  useEffect(() => {
+    if (!invoice) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [invoice, onClose]);
+
   if (!invoice) return null;
   const sym = clinic?.currency_symbol || '$';
 
@@ -650,6 +704,7 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
   const [referenceNo, setReferenceNo] = useState('');
   const [isRefund, setIsRefund] = useState(false);
   const [notes, setNotes] = useState('');
+  const [paymentError, setPaymentError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -659,6 +714,7 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
       setReferenceNo('');
       setIsRefund(false);
       setNotes('');
+      setPaymentError('');
     }
   }, [invoice]);
 
@@ -666,6 +722,16 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPaymentError('');
+    const maxAllowed = isRefund ? invoice.paid_amount : invoice.balance_due;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setPaymentError('Amount must be greater than zero.');
+      return;
+    }
+    if (amount > maxAllowed + 0.01) {
+      setPaymentError(`Amount cannot exceed ${currencySymbol}${maxAllowed.toFixed(2)}.`);
+      return;
+    }
     setSubmitting(true);
     try {
       await onSubmitPayment({
@@ -677,6 +743,8 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
         notes: notes.trim() || undefined,
       });
       onClose();
+    } catch (err) {
+      setPaymentError(err instanceof Error ? err.message : 'Failed to record payment');
     } finally {
       setSubmitting(false);
     }
@@ -691,6 +759,11 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
       maxWidth="max-w-lg"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        {paymentError && (
+          <div className="rounded-2xl bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+            {paymentError}
+          </div>
+        )}
         <div className="flex gap-2">
           <button
             type="button"

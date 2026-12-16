@@ -8,6 +8,8 @@ import {
   ShieldCheck,
   ArrowLeft,
   CheckCircle2,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { api, setAuthSession } from '../services/api';
 import { User } from '../types';
@@ -36,6 +38,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   useEffect(() => {
     if (!initialResetToken) return;
@@ -61,10 +65,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     resetMessages();
+    const cleanedEmail = email.trim().toLowerCase();
+    if (!cleanedEmail) {
+      setError('Please enter your registered email address.');
+      return;
+    }
     setLoading(true);
     try {
       const res = await api.post<{ access_token: string; user: User }>('/auth/login', {
-        email,
+        email: cleanedEmail,
         password,
       });
       setAuthSession(res.access_token);
@@ -79,6 +88,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     resetMessages();
+    const cleanedName = fullName.trim();
+    const cleanedEmail = email.trim().toLowerCase();
+    if (cleanedName.length < 2) {
+      setError('Full Name must be at least 2 characters.');
+      return;
+    }
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters long.');
+      return;
+    }
+    if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9!@#$%^&*()_+\-=\[\]{};':"\\|,.<>/?]/.test(password)) {
+      setError('Password must include uppercase, lowercase, and a number or special character.');
+      return;
+    }
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
@@ -86,8 +109,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setLoading(true);
     try {
       const res = await api.post<{ access_token: string; user: User }>('/auth/signup', {
-        full_name: fullName,
-        email,
+        full_name: cleanedName,
+        email: cleanedEmail,
         password,
         confirm_password: confirmPassword,
       });
@@ -105,7 +128,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     resetMessages();
     setLoading(true);
     try {
-      const res = await api.post<{ message: string }>('/auth/forgot-password', { email });
+      const res = await api.post<{ message: string }>('/auth/forgot-password', { email: email.trim().toLowerCase() });
       setInfo(res.message);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
@@ -269,13 +292,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   <Lock className="absolute left-4 top-3.5 h-4 w-4 text-clinic-muted" />
                   <input
                     required
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 py-3 pl-11 pr-4 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
+                    className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 py-3 pl-11 pr-11 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
                     placeholder="Enter your password"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-3.5 top-3 rounded-full p-1 text-clinic-muted hover:text-clinic-black"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
                 </div>
               </div>
 
@@ -354,29 +385,51 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   <label className="mb-1 block text-xs font-semibold text-clinic-charcoal">
                     Password
                   </label>
-                  <input
-                    required
-                    type="password"
-                    minLength={8}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 px-3.5 py-2.5 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
-                    placeholder="Min 8 chars, A-z, 0-9"
-                  />
+                  <div className="relative">
+                    <input
+                      required
+                      type={showPassword ? 'text' : 'password'}
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 py-2.5 pl-3.5 pr-10 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
+                      placeholder="Min 8 chars, A-z, 0-9"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-2.5 rounded-full p-1 text-clinic-muted hover:text-clinic-black"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-clinic-charcoal">
                     Confirm Password
                   </label>
-                  <input
-                    required
-                    type="password"
-                    minLength={8}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 px-3.5 py-2.5 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
-                    placeholder="Repeat password"
-                  />
+                  <div className="relative">
+                    <input
+                      required
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 py-2.5 pl-3.5 pr-10 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
+                      placeholder="Repeat password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-2.5 top-2.5 rounded-full p-1 text-clinic-muted hover:text-clinic-black"
+                    >
+                      {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
 

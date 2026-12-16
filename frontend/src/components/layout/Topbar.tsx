@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Search,
   User as UserIcon,
@@ -45,6 +45,34 @@ export const Topbar: React.FC<TopbarProps> = ({
 }) => {
   const [showNotif, setShowNotif] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const popoverContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showNotif && !showProfile) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (
+        popoverContainerRef.current &&
+        !popoverContainerRef.current.contains(e.target as Node)
+      ) {
+        setShowNotif(false);
+        setShowProfile(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowNotif(false);
+        setShowProfile(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [showNotif, showProfile]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -123,7 +151,7 @@ export const Topbar: React.FC<TopbarProps> = ({
       </div>
 
       {/* Right: Circular Black Action Icons (Profile, Notifications, Settings) */}
-      <div className="relative flex shrink-0 items-center gap-2">
+      <div ref={popoverContainerRef} className="relative flex shrink-0 items-center gap-2">
         <button
           type="button"
           onClick={() => {
@@ -131,7 +159,13 @@ export const Topbar: React.FC<TopbarProps> = ({
             setShowNotif(false);
           }}
           aria-label="User profile"
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-clinic-black/15 bg-white text-clinic-black transition hover:bg-clinic-black hover:text-white"
+          aria-expanded={showProfile}
+          aria-haspopup="menu"
+          className={`flex h-10 w-10 items-center justify-center rounded-full border transition ${
+            showProfile
+              ? 'border-clinic-black bg-clinic-black text-white'
+              : 'border-clinic-black/15 bg-white text-clinic-black hover:bg-clinic-black hover:text-white'
+          }`}
         >
           <UserIcon className="h-4 w-4" />
         </button>
@@ -143,7 +177,13 @@ export const Topbar: React.FC<TopbarProps> = ({
             setShowProfile(false);
           }}
           aria-label="Notifications"
-          className="relative flex h-10 w-10 items-center justify-center rounded-full border border-clinic-black/15 bg-white text-clinic-black transition hover:bg-clinic-black hover:text-white"
+          aria-expanded={showNotif}
+          aria-haspopup="menu"
+          className={`relative flex h-10 w-10 items-center justify-center rounded-full border transition ${
+            showNotif
+              ? 'border-clinic-black bg-clinic-black text-white'
+              : 'border-clinic-black/15 bg-white text-clinic-black hover:bg-clinic-black hover:text-white'
+          }`}
         >
           <Bell className="h-4 w-4" />
           {(pendingCount > 0 || todaysAppointmentsCount > 0) && (

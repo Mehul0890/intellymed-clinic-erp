@@ -13,8 +13,10 @@ import {
   ChevronDown,
   Edit3,
   Printer,
+  Search,
+  X,
 } from 'lucide-react';
-import { KpiCard, StatusBadge, EmptyState } from '../ui/DesignSystem';
+import { KpiCard, StatusBadge, EmptyState, Pagination } from '../ui/DesignSystem';
 import { CircularSummaryChart } from './CircularSummaryChart';
 import { Appointment, DashboardSummary, Invoice } from '../../types';
 
@@ -77,11 +79,46 @@ export const BillingDashboardView: React.FC<BillingDashboardViewProps> = ({
   onMarkInvoiceSent,
 }) => {
   const [typeTab, setTypeTab] = useState<(typeof FILTER_TABS)[number]>('All');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'amount_desc' | 'amount_asc' | 'patient_az'>('newest');
+  const [page, setPage] = useState(1);
+  const pageSize = 8;
+
+  const hasActiveFilters =
+    typeTab !== 'All' || search.trim() !== '' || statusFilter !== 'All' || sortOrder !== 'newest';
+
+  const resetFilters = () => {
+    setTypeTab('All');
+    setSearch('');
+    setStatusFilter('All');
+    setSortOrder('newest');
+    setPage(1);
+  };
 
   const filteredInvoices = useMemo(() => {
-    if (typeTab === 'All') return invoices;
-    return invoices.filter((inv) => inv.billing_type === typeTab);
-  }, [invoices, typeTab]);
+    const q = search.trim().toLowerCase();
+    const list = invoices.filter((inv) => {
+      if (typeTab !== 'All' && inv.billing_type !== typeTab) return false;
+      if (statusFilter !== 'All' && inv.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${inv.invoice_number} ${inv.patient_name || ''} ${inv.recipient}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (sortOrder === 'oldest') return new Date(a.send_date).getTime() - new Date(b.send_date).getTime();
+      if (sortOrder === 'amount_desc') return b.grand_total - a.grand_total;
+      if (sortOrder === 'amount_asc') return a.grand_total - b.grand_total;
+      if (sortOrder === 'patient_az') return (a.patient_name || '').localeCompare(b.patient_name || '');
+      return new Date(b.send_date).getTime() - new Date(a.send_date).getTime();
+    });
+  }, [invoices, typeTab, statusFilter, search, sortOrder]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredInvoices.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginatedInvoices = filteredInvoices.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const received = summary?.payments_received ?? 0;
   const requested = summary?.payments_requested ?? 0;
@@ -305,45 +342,135 @@ export const BillingDashboardView: React.FC<BillingDashboardViewProps> = ({
 
           {/* Billing & Invoices Table */}
           <section className="min-w-0">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {FILTER_TABS.map((tab) => {
-                  const active = typeTab === tab;
-                  return (
-                    <button
-                      key={tab}
-                      type="button"
-                      onClick={() => setTypeTab(tab)}
-                      className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                        active
-                          ? 'bg-clinic-black text-white'
-                          : 'bg-clinic-surface text-clinic-charcoal hover:bg-clinic-surfaceHover'
-                      }`}
-                    >
-                      {tab}
-                    </button>
-                  );
-                })}
+            <div className="mb-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {FILTER_TABS.map((tab) => {
+                    const active = typeTab === tab;
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => {
+                          setTypeTab(tab);
+                          setPage(1);
+                        }}
+                        className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                          active
+                            ? 'bg-clinic-black text-white'
+                            : 'bg-clinic-surface text-clinic-charcoal hover:bg-clinic-surfaceHover'
+                        }`}
+                      >
+                        {tab}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <span className="text-xs font-medium text-clinic-muted">
+                  Showing {filteredInvoices.length} of {invoices.length} invoices
+                </span>
               </div>
 
-              <span className="text-xs font-medium text-clinic-muted">
-                Showing {filteredInvoices.length} invoices
-              </span>
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-clinic-surface p-2.5">
+                <div className="relative min-w-[200px] flex-1">
+                  <Search className="absolute left-3.5 top-2.5 h-3.5 w-3.5 text-clinic-muted" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="Search invoice #, patient, or payer..."
+                    className="w-full rounded-full bg-white py-1.5 pl-9 pr-8 text-xs font-medium focus:outline-none"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch('');
+                        setPage(1);
+                      }}
+                      aria-label="Clear invoice search"
+                      className="absolute right-2.5 top-1.5 rounded-full p-0.5 text-clinic-muted hover:text-clinic-black"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  aria-label="Filter invoices by status"
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+                >
+                  <option value="All">All Statuses</option>
+                  <option value="Draft">Draft</option>
+                  <option value="Requested">Requested</option>
+                  <option value="Sent">Sent</option>
+                  <option value="Partial">Partial</option>
+                  <option value="Paid">Paid</option>
+                  <option value="Overdue">Overdue</option>
+                  <option value="Cancelled">Cancelled</option>
+                </select>
+
+                <select
+                  aria-label="Sort invoices"
+                  value={sortOrder}
+                  onChange={(e) => {
+                    setSortOrder(e.target.value as typeof sortOrder);
+                    setPage(1);
+                  }}
+                  className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+                >
+                  <option value="newest">Newest First</option>
+                  <option value="oldest">Oldest First</option>
+                  <option value="amount_desc">Amount High–Low</option>
+                  <option value="amount_asc">Amount Low–High</option>
+                  <option value="patient_az">Patient A–Z</option>
+                </select>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
             </div>
 
             {filteredInvoices.length === 0 ? (
               <EmptyState
                 icon={<FileText className="h-6 w-6" />}
                 title="No invoices match this filter"
-                description="Create a new invoice or switch the billing type filter above."
+                description="Create a new invoice or clear the active search and status filters."
                 action={
-                  <button
-                    type="button"
-                    onClick={() => onOpenNewInvoice()}
-                    className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white"
-                  >
-                    Create Invoice
-                  </button>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="rounded-full bg-white px-5 py-2 text-xs font-semibold text-clinic-black"
+                      >
+                        Clear Filters
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenNewInvoice()}
+                      className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white"
+                    >
+                      Create Invoice
+                    </button>
+                  </div>
                 }
               />
             ) : (
@@ -364,7 +491,7 @@ export const BillingDashboardView: React.FC<BillingDashboardViewProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-clinic-border/60">
-                      {filteredInvoices.map((inv) => (
+                      {paginatedInvoices.map((inv) => (
                         <tr
                           key={inv.id}
                           className="transition hover:bg-white/60"
@@ -448,7 +575,7 @@ export const BillingDashboardView: React.FC<BillingDashboardViewProps> = ({
 
                 {/* Mobile Card List (Zero Horizontal Overflow) */}
                 <div className="grid grid-cols-1 gap-3 md:hidden">
-                  {filteredInvoices.map((inv) => (
+                  {paginatedInvoices.map((inv) => (
                     <div
                       key={inv.id}
                       className="rounded-2xl bg-clinic-surface p-4 space-y-2.5"
@@ -498,6 +625,7 @@ export const BillingDashboardView: React.FC<BillingDashboardViewProps> = ({
                     </div>
                   ))}
                 </div>
+                <Pagination page={safePage} totalPages={totalPages} onPageChange={setPage} />
               </>
             )}
           </section>

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { FileText, Plus, Download, Printer, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FileText, Plus, Download, Printer, Trash2, Search, X } from 'lucide-react';
 import { api, downloadFile } from '../services/api';
 import { Patient, Prescription, PrescriptionMedicine, User } from '../types';
 import { ConfirmDialog, EmptyState, Modal } from '../components/ui/DesignSystem';
@@ -18,6 +18,10 @@ export const PrescriptionsPage: React.FC<PrescriptionsPageProps> = ({
   onNotify,
 }) => {
   const [items, setItems] = useState<Prescription[]>([]);
+  const [search, setSearch] = useState(globalSearch);
+  const [patientFilter, setPatientFilter] = useState('All');
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [formError, setFormError] = useState('');
   const [openCreate, setOpenCreate] = useState(false);
   const [previewRx, setPreviewRx] = useState<Prescription | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Prescription | null>(null);
@@ -42,10 +46,38 @@ export const PrescriptionsPage: React.FC<PrescriptionsPageProps> = ({
   };
 
   useEffect(() => {
+    setSearch(globalSearch);
     load(globalSearch);
   }, [globalSearch]);
 
+  const hasActiveFilters = search.trim() !== '' || patientFilter !== 'All';
+
+  const resetFilters = () => {
+    setSearch('');
+    setPatientFilter('All');
+    setSortOrder('newest');
+  };
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = items.filter((rx) => {
+      if (patientFilter !== 'All' && String(rx.patient_id) !== patientFilter) return false;
+      if (q) {
+        const meds = rx.medicines.map((m) => m.name).join(' ');
+        const hay = `${rx.rx_number} ${rx.patient_name || ''} ${rx.doctor_name} ${rx.diagnosis} ${meds}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return [...list].sort((a, b) =>
+      sortOrder === 'oldest'
+        ? new Date(a.prescribed_at).getTime() - new Date(b.prescribed_at).getTime()
+        : new Date(b.prescribed_at).getTime() - new Date(a.prescribed_at).getTime()
+    );
+  }, [items, search, patientFilter, sortOrder]);
+
   const openModal = () => {
+    setFormError('');
     setPatientId(patients[0]?.id || 0);
     setDoctorName(doctors[0]?.full_name || '');
     setDiagnosis('');
@@ -56,6 +88,15 @@ export const PrescriptionsPage: React.FC<PrescriptionsPageProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError('');
+    if (!patientId) {
+      setFormError('Please select a patient first.');
+      return;
+    }
+    if (medicines.some((m) => !m.name.trim())) {
+      setFormError('Please fill in the medicine name for every row.');
+      return;
+    }
     setSaving(true);
     try {
       await api.post('/prescriptions', {
@@ -108,15 +149,79 @@ export const PrescriptionsPage: React.FC<PrescriptionsPageProps> = ({
         </button>
       </div>
 
-      {items.length === 0 ? (
+      <div className="flex flex-wrap items-center gap-2.5 rounded-2xl bg-clinic-surface p-3">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="absolute left-3.5 top-2.5 h-3.5 w-3.5 text-clinic-muted" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search Rx #, patient, doctor, diagnosis, or medicine..."
+            className="w-full rounded-full bg-white py-1.5 pl-9 pr-8 text-xs font-medium focus:outline-none"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Clear prescription search"
+              className="absolute right-2.5 top-1.5 rounded-full p-0.5 text-clinic-muted hover:text-clinic-black"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+        <select
+          aria-label="Filter prescriptions by patient"
+          value={patientFilter}
+          onChange={(e) => setPatientFilter(e.target.value)}
+          className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+        >
+          <option value="All">All Patients</option>
+          {patients.map((p) => (
+            <option key={p.id} value={String(p.id)}>
+              {p.full_name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Sort prescriptions"
+          value={sortOrder}
+          onChange={(e) => setSortOrder(e.target.value as 'newest' | 'oldest')}
+          className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+        >
+          <option value="newest">Newest First</option>
+          <option value="oldest">Oldest First</option>
+        </select>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
+          >
+            Clear filters
+          </button>
+        )}
+        <span className="text-xs font-medium text-clinic-muted">
+          Showing {filteredItems.length} of {items.length}
+        </span>
+      </div>
+
+      {filteredItems.length === 0 ? (
         <EmptyState
           icon={<FileText className="h-6 w-6" />}
-          title="No prescriptions yet"
-          description="Create a new patient prescription with medicine details and print-ready layout."
+          title="No prescriptions found"
+          description="Create a new patient prescription or clear active search and patient filters."
+          action={
+            hasActiveFilters ? (
+              <button type="button" onClick={resetFilters} className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white">
+                Clear Filters
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {items.map((rx) => (
+          {filteredItems.map((rx) => (
             <div key={rx.id} className="rounded-3xl bg-clinic-surface p-5 space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -173,10 +278,16 @@ export const PrescriptionsPage: React.FC<PrescriptionsPageProps> = ({
       {/* Create Prescription Modal */}
       <Modal open={openCreate} onClose={() => setOpenCreate(false)} title="Create Prescription" maxWidth="max-w-3xl">
         <form onSubmit={handleSave} className="space-y-4">
+          {formError && (
+            <div className="rounded-2xl bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold">Patient *</label>
               <select required value={patientId} onChange={(e) => setPatientId(Number(e.target.value))} className="w-full rounded-2xl border border-clinic-border bg-white px-3.5 py-2 text-sm">
+                <option value={0}>Select patient...</option>
                 {patients.map((p) => (
                   <option key={p.id} value={p.id}>{p.full_name} ({p.patient_code})</option>
                 ))}
@@ -217,12 +328,21 @@ export const PrescriptionsPage: React.FC<PrescriptionsPageProps> = ({
               </button>
             </div>
             {medicines.map((med, i) => (
-              <div key={i} className="grid grid-cols-1 gap-2 rounded-xl bg-white p-2.5 sm:grid-cols-5">
-                <input required placeholder="Medicine name" value={med.name} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, name: e.target.value } : x))} className="rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
-                <input required placeholder="Dosage" value={med.dosage} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, dosage: e.target.value } : x))} className="rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
-                <input required placeholder="Frequency" value={med.frequency} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, frequency: e.target.value } : x))} className="rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
-                <input required placeholder="Duration" value={med.duration} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, duration: e.target.value } : x))} className="rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
-                <input placeholder="Instructions" value={med.instructions || ''} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, instructions: e.target.value } : x))} className="rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
+              <div key={i} className="grid grid-cols-1 gap-2 rounded-xl bg-white p-2.5 sm:grid-cols-12 items-center">
+                <input required placeholder="Medicine name" value={med.name} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, name: e.target.value } : x))} className="sm:col-span-3 rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
+                <input required placeholder="Dosage" value={med.dosage} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, dosage: e.target.value } : x))} className="sm:col-span-2 rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
+                <input required placeholder="Frequency" value={med.frequency} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, frequency: e.target.value } : x))} className="sm:col-span-2 rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
+                <input required placeholder="Duration" value={med.duration} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, duration: e.target.value } : x))} className="sm:col-span-2 rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
+                <input placeholder="Instructions" value={med.instructions || ''} onChange={(e) => setMedicines((prev) => prev.map((x, idx) => idx === i ? { ...x, instructions: e.target.value } : x))} className="sm:col-span-2 rounded-xl border border-clinic-border px-2.5 py-1.5 text-xs" />
+                <button
+                  type="button"
+                  disabled={medicines.length <= 1}
+                  title="Remove medicine row"
+                  onClick={() => setMedicines((prev) => prev.filter((_, idx) => idx !== i))}
+                  className="sm:col-span-1 flex h-7 w-7 items-center justify-center rounded-full text-rose-600 hover:bg-rose-50 disabled:opacity-30"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               </div>
             ))}
           </div>

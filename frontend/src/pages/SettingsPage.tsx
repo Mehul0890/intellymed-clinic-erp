@@ -89,8 +89,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <h2 className="text-base font-bold text-clinic-black">Clinic Profile &amp; Invoice Defaults</h2>
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
           <div>
-            <label className="mb-1 block text-xs font-semibold">Clinic Name</label>
-            <input value={form.clinic_name || ''} onChange={(e) => setForm({ ...form, clinic_name: e.target.value })} className="w-full rounded-2xl border border-clinic-border bg-white px-3.5 py-2 text-sm" />
+            <label className="mb-1 block text-xs font-semibold">Clinic Name *</label>
+            <input required value={form.clinic_name || ''} onChange={(e) => setForm({ ...form, clinic_name: e.target.value })} className="w-full rounded-2xl border border-clinic-border bg-white px-3.5 py-2 text-sm" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold">Tagline</label>
@@ -114,12 +114,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <input value={form.currency_code || 'USD'} onChange={(e) => setForm({ ...form, currency_code: e.target.value })} className="w-full rounded-2xl border border-clinic-border bg-white px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Symbol</label>
-              <input value={form.currency_symbol || '$'} onChange={(e) => setForm({ ...form, currency_symbol: e.target.value })} className="w-full rounded-2xl border border-clinic-border bg-white px-3 py-2 text-sm" />
+              <label className="mb-1 block text-xs font-semibold">Symbol *</label>
+              <input required value={form.currency_symbol || '$'} onChange={(e) => setForm({ ...form, currency_symbol: e.target.value })} className="w-full rounded-2xl border border-clinic-border bg-white px-3 py-2 text-sm" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Tax %</label>
-              <input type="number" step={0.5} value={form.default_tax_percent ?? 0} onChange={(e) => setForm({ ...form, default_tax_percent: Number(e.target.value) })} className="w-full rounded-2xl border border-clinic-border bg-white px-3 py-2 text-sm" />
+              <input type="number" min={0} max={50} step={0.5} value={form.default_tax_percent ?? 0} onChange={(e) => setForm({ ...form, default_tax_percent: Number(e.target.value) })} className="w-full rounded-2xl border border-clinic-border bg-white px-3 py-2 text-sm" />
             </div>
           </div>
         </div>
@@ -133,8 +133,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <input value={form.invoice_footer || ''} onChange={(e) => setForm({ ...form, invoice_footer: e.target.value })} className="w-full rounded-2xl border border-clinic-border bg-white px-3.5 py-2 text-sm" />
           </div>
         </div>
-        <div className="flex justify-end">
-          <button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-full bg-clinic-black px-6 py-2.5 text-xs font-bold text-white">
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (settings) {
+                setForm(settings);
+                onNotify('info', 'Reverted unsaved settings changes');
+              }
+            }}
+            className="rounded-full border border-clinic-border bg-white px-5 py-2.5 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
+          >
+            Reset Changes
+          </button>
+          <button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-full bg-clinic-black px-6 py-2.5 text-xs font-bold text-white hover:bg-clinic-charcoal">
             <Save className="h-4 w-4 text-clinic-pink" /> {saving ? 'Saving...' : 'Save Settings'}
           </button>
         </div>

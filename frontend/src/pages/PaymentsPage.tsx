@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CreditCard, Receipt, RotateCcw, Wallet, CheckCircle2 } from 'lucide-react';
+import { CreditCard, Receipt, RotateCcw, Wallet, CheckCircle2, Search, X } from 'lucide-react';
 import { api } from '../services/api';
 import { Invoice, Payment } from '../types';
-import { EmptyState, Modal, StatusBadge } from '../components/ui/DesignSystem';
+import { EmptyState, Modal, Pagination, StatusBadge } from '../components/ui/DesignSystem';
 
 interface PaymentsPageProps {
   invoices: Invoice[];
@@ -19,6 +19,10 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = ({
 }) => {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [methodFilter, setMethodFilter] = useState('All');
+  const [kindFilter, setKindFilter] = useState<'all' | 'payments' | 'refunds'>('all');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const pageSize = 8;
   const [receiptModal, setReceiptModal] = useState<Payment | null>(null);
 
   const loadPayments = async () => {
@@ -34,10 +38,33 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = ({
     loadPayments();
   }, [invoices]);
 
+  const hasActiveFilters =
+    methodFilter !== 'All' || kindFilter !== 'all' || search.trim() !== '';
+
+  const resetFilters = () => {
+    setMethodFilter('All');
+    setKindFilter('all');
+    setSearch('');
+    setPage(1);
+  };
+
   const filteredPayments = useMemo(() => {
-    if (methodFilter === 'All') return payments;
-    return payments.filter((p) => p.method === methodFilter);
-  }, [payments, methodFilter]);
+    const q = search.trim().toLowerCase();
+    return payments.filter((p) => {
+      if (methodFilter !== 'All' && p.method !== methodFilter) return false;
+      if (kindFilter === 'payments' && p.is_refund) return false;
+      if (kindFilter === 'refunds' && !p.is_refund) return false;
+      if (q) {
+        const hay = `${p.receipt_number} ${p.invoice_number} ${p.patient_name} ${p.reference_no || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [payments, methodFilter, kindFilter, search]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredPayments.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginatedPayments = filteredPayments.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const pendingInvoices = useMemo(
     () => invoices.filter((i) => i.balance_due > 0.01 && i.status !== 'Cancelled'),
@@ -134,15 +161,20 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = ({
       {/* Payment History */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-clinic-black">Payment &amp; Refund Ledger</h2>
+          <h2 className="text-base font-bold text-clinic-black">
+            Payment &amp; Refund Ledger ({filteredPayments.length} of {payments.length})
+          </h2>
           <div className="flex flex-wrap gap-1.5">
             {['All', 'Cash', 'UPI', 'Card', 'Bank Transfer', 'Insurance'].map((m) => (
               <button
                 key={m}
                 type="button"
-                onClick={() => setMethodFilter(m)}
-                className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                  methodFilter === m ? 'bg-clinic-black text-white' : 'bg-clinic-surface text-clinic-charcoal'
+                onClick={() => {
+                  setMethodFilter(m);
+                  setPage(1);
+                }}
+                className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                  methodFilter === m ? 'bg-clinic-black text-white' : 'bg-clinic-surface text-clinic-charcoal hover:bg-clinic-pinkSoft'
                 }`}
               >
                 {m}
@@ -151,13 +183,76 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = ({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-clinic-surface p-2.5">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="absolute left-3.5 top-2.5 h-3.5 w-3.5 text-clinic-muted" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search receipt #, invoice #, patient, or reference..."
+              className="w-full rounded-full bg-white py-1.5 pl-9 pr-8 text-xs font-medium focus:outline-none"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setPage(1);
+                }}
+                aria-label="Clear payment search"
+                className="absolute right-2.5 top-1.5 rounded-full p-0.5 text-clinic-muted hover:text-clinic-black"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <select
+            aria-label="Filter transaction type"
+            value={kindFilter}
+            onChange={(e) => {
+              setKindFilter(e.target.value as typeof kindFilter);
+              setPage(1);
+            }}
+            className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+          >
+            <option value="all">Payments &amp; Refunds</option>
+            <option value="payments">Payments Only</option>
+            <option value="refunds">Refunds Only</option>
+          </select>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+
         {filteredPayments.length === 0 ? (
           <EmptyState
             icon={<CreditCard className="h-6 w-6" />}
             title="No payment transactions found"
-            description="Record a payment on any invoice to see receipts and settlement history here."
+            description="Record a payment on any invoice or clear your active search and filters."
+            action={
+              hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white"
+                >
+                  Clear Filters
+                </button>
+              ) : undefined
+            }
           />
         ) : (
+          <>
           <div className="overflow-x-auto rounded-3xl bg-clinic-surface p-2">
             <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead>
@@ -173,7 +268,7 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-clinic-border/60">
-                {filteredPayments.map((p) => (
+                {paginatedPayments.map((p) => (
                   <tr key={p.id} className="hover:bg-white/60">
                     <td className="px-4 py-3 font-bold">{p.receipt_number}</td>
                     <td className="px-4 py-3 font-medium">{p.invoice_number}</td>
@@ -204,6 +299,8 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = ({
               </tbody>
             </table>
           </div>
+          <Pagination page={safePage} totalPages={totalPages} onPageChange={setPage} />
+          </>
         )}
       </section>
 

@@ -10,6 +10,7 @@ import {
   Shield,
   Users,
   ArrowUpDown,
+  X,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { Appointment, Invoice, Patient, Prescription, TestResult } from '../types';
@@ -38,6 +39,8 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
 }) => {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [search, setSearch] = useState(globalSearch);
+  const [genderFilter, setGenderFilter] = useState('All');
+  const [insuranceFilter, setInsuranceFilter] = useState('All');
   const [sortAsc, setSortAsc] = useState(true);
   const [page, setPage] = useState(1);
   const pageSize = 8;
@@ -79,21 +82,37 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
 
   const sorted = useMemo(() => {
     const filtered = patients.filter((p) => {
+      if (genderFilter !== 'All' && (p.gender || '') !== genderFilter) return false;
+      if (insuranceFilter === 'Self-Pay' && (p.insurance_provider || 'Self-Pay') !== 'Self-Pay') return false;
+      if (insuranceFilter === 'Insured' && (p.insurance_provider || 'Self-Pay') === 'Self-Pay') return false;
       if (!search.trim()) return true;
       const s = search.toLowerCase();
       return (
         p.full_name.toLowerCase().includes(s) ||
         p.patient_code.toLowerCase().includes(s) ||
-        p.phone.toLowerCase().includes(s)
+        p.phone.toLowerCase().includes(s) ||
+        (p.email || '').toLowerCase().includes(s)
       );
     });
     return [...filtered].sort((a, b) =>
       sortAsc ? a.full_name.localeCompare(b.full_name) : b.full_name.localeCompare(a.full_name)
     );
-  }, [patients, search, sortAsc]);
+  }, [patients, search, genderFilter, insuranceFilter, sortAsc]);
+
+  const hasActiveFilters =
+    search.trim() !== '' || genderFilter !== 'All' || insuranceFilter !== 'All';
+
+  const resetFilters = () => {
+    setSearch('');
+    setGenderFilter('All');
+    setInsuranceFilter('All');
+    setSortAsc(true);
+    setPage(1);
+  };
 
   const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
-  const paginated = sorted.slice((page - 1) * pageSize, page * pageSize);
+  const safePage = Math.min(page, totalPages);
+  const paginated = sorted.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const openAdd = () => {
     setEditing(null);
@@ -196,7 +215,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
       </div>
 
       {/* Filter & Sort Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-clinic-surface p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-clinic-surface p-3">
         <div className="relative min-w-[220px] flex-1">
           <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-clinic-muted" />
           <input
@@ -206,32 +225,100 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search by name, patient ID, or phone..."
-            className="w-full rounded-full bg-white py-2 pl-10 pr-4 text-xs font-medium focus:outline-none"
+            placeholder="Search by name, patient ID, phone, or email..."
+            className="w-full rounded-full bg-white py-2 pl-10 pr-8 text-xs font-medium focus:outline-none"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setPage(1);
+              }}
+              aria-label="Clear patient search"
+              className="absolute right-2.5 top-2 rounded-full p-0.5 text-clinic-muted hover:text-clinic-black"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
+
+        <select
+          aria-label="Filter by gender"
+          value={genderFilter}
+          onChange={(e) => {
+            setGenderFilter(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-clinic-black"
+        >
+          <option value="All">All Genders</option>
+          <option value="Female">Female</option>
+          <option value="Male">Male</option>
+          <option value="Other">Other</option>
+        </select>
+
+        <select
+          aria-label="Filter by insurance"
+          value={insuranceFilter}
+          onChange={(e) => {
+            setInsuranceFilter(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-clinic-black"
+        >
+          <option value="All">All Payers</option>
+          <option value="Self-Pay">Self-Pay Only</option>
+          <option value="Insured">Insured Only</option>
+        </select>
+
         <button
           type="button"
           onClick={() => setSortAsc((s) => !s)}
-          className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-clinic-black"
+          className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
         >
           <ArrowUpDown className="h-3.5 w-3.5" /> Sort {sortAsc ? 'A–Z' : 'Z–A'}
         </button>
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
+          >
+            Clear filters
+          </button>
+        )}
+
+        <span className="text-xs font-medium text-clinic-muted">
+          Showing {sorted.length} of {patients.length}
+        </span>
       </div>
 
       {paginated.length === 0 ? (
         <EmptyState
           icon={<Users className="h-6 w-6" />}
           title="No patients found"
-          description="Add a new patient record or adjust your search query."
+          description="Add a new patient record or clear your active search and filters."
           action={
-            <button
-              type="button"
-              onClick={openAdd}
-              className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white"
-            >
-              Add First Patient
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="rounded-full bg-white px-5 py-2 text-xs font-semibold text-clinic-black"
+                >
+                  Clear Filters
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openAdd}
+                className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white"
+              >
+                Add Patient
+              </button>
+            </div>
           }
         />
       ) : (
@@ -324,7 +411,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
             ))}
           </div>
 
-          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          <Pagination page={safePage} totalPages={totalPages} onPageChange={setPage} />
         </>
       )}
 

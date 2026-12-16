@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Plus, Clock, Edit3, XCircle, Receipt } from 'lucide-react';
+import { Calendar, Plus, Clock, Edit3, XCircle, Receipt, Search, X } from 'lucide-react';
 import { api } from '../services/api';
 import { Appointment, Patient, User } from '../types';
 import { ConfirmDialog, EmptyState, Modal, StatusBadge } from '../components/ui/DesignSystem';
@@ -22,6 +22,10 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [statusFilter, setStatusFilter] = useState('All');
   const [dateFilter, setDateFilter] = useState('');
+  const [doctorFilter, setDoctorFilter] = useState('All');
+  const [search, setSearch] = useState('');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [formError, setFormError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Appointment | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Appointment | null>(null);
@@ -51,16 +55,46 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
     loadAppointments();
   }, []);
 
+  const doctorOptions = useMemo(() => {
+    const names = new Set<string>(doctors.map((d) => d.full_name));
+    appointments.forEach((a) => {
+      if (a.doctor_name) names.add(a.doctor_name);
+    });
+    return ['All', ...Array.from(names)];
+  }, [doctors, appointments]);
+
+  const hasActiveFilters =
+    statusFilter !== 'All' || dateFilter !== '' || doctorFilter !== 'All' || search.trim() !== '';
+
+  const resetFilters = () => {
+    setStatusFilter('All');
+    setDateFilter('');
+    setDoctorFilter('All');
+    setSearch('');
+  };
+
   const filtered = useMemo(() => {
-    return appointments.filter((a) => {
+    const q = search.trim().toLowerCase();
+    const list = appointments.filter((a) => {
       if (statusFilter !== 'All' && a.status !== statusFilter) return false;
       if (dateFilter && !a.scheduled_at.startsWith(dateFilter)) return false;
+      if (doctorFilter !== 'All' && a.doctor_name !== doctorFilter) return false;
+      if (q) {
+        const hay = `${a.patient_name} ${a.appointment_code} ${a.doctor_name} ${a.visit_type}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [appointments, statusFilter, dateFilter]);
+    return [...list].sort((a, b) =>
+      sortOrder === 'asc'
+        ? new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime()
+        : new Date(b.scheduled_at).getTime() - new Date(a.scheduled_at).getTime()
+    );
+  }, [appointments, statusFilter, dateFilter, doctorFilter, search, sortOrder]);
 
   const openBook = () => {
     setEditing(null);
+    setFormError('');
     setForm({
       patient_id: patients[0]?.id || 0,
       doctor_name: doctors[0]?.full_name || '',
@@ -76,6 +110,7 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
 
   const openEdit = (a: Appointment) => {
     setEditing(a);
+    setFormError('');
     setForm({
       patient_id: a.patient_id,
       doctor_name: a.doctor_name,
@@ -91,6 +126,15 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError('');
+    if (!form.patient_id) {
+      setFormError('Please select a patient first.');
+      return;
+    }
+    if (!form.doctor_name.trim()) {
+      setFormError('Please enter or select the attending doctor name.');
+      return;
+    }
     setSaving(true);
     try {
       const doc = doctors.find((d) => d.full_name === form.doctor_name);
@@ -167,36 +211,87 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
       </div>
 
       {/* Calendar Date & Status Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-clinic-surface p-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {['All', 'Scheduled', 'Checked-in', 'Completed', 'Cancelled'].map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setStatusFilter(s)}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                statusFilter === s ? 'bg-clinic-black text-white' : 'bg-white text-clinic-charcoal'
-              }`}
-            >
-              {s}
-            </button>
-          ))}
+      <div className="space-y-2.5 rounded-2xl bg-clinic-surface p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {['All', 'Scheduled', 'Checked-in', 'Completed', 'Cancelled'].map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setStatusFilter(s)}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                  statusFilter === s ? 'bg-clinic-black text-white' : 'bg-white text-clinic-charcoal hover:bg-clinic-pinkSoft'
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs font-medium text-clinic-muted">
+            Showing {filtered.length} of {appointments.length}
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="absolute left-3.5 top-2 h-3.5 w-3.5 text-clinic-muted" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search patient, appointment code, doctor..."
+              className="w-full rounded-full bg-white py-1.5 pl-9 pr-8 text-xs font-medium focus:outline-none"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Clear appointment search"
+                className="absolute right-2.5 top-1.5 rounded-full p-0.5 text-clinic-muted hover:text-clinic-black"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <select
+            aria-label="Filter by doctor"
+            value={doctorFilter}
+            onChange={(e) => setDoctorFilter(e.target.value)}
+            className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+          >
+            {doctorOptions.map((d) => (
+              <option key={d} value={d}>
+                {d === 'All' ? 'All Doctors' : d}
+              </option>
+            ))}
+          </select>
+
           <input
             type="date"
+            aria-label="Filter by date"
             value={dateFilter}
             onChange={(e) => setDateFilter(e.target.value)}
             className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black focus:outline-none"
           />
-          {dateFilter && (
+
+          <select
+            aria-label="Sort appointments"
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value as 'asc' | 'desc')}
+            className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-clinic-black"
+          >
+            <option value="asc">Earliest First</option>
+            <option value="desc">Latest First</option>
+          </select>
+
+          {hasActiveFilters && (
             <button
               type="button"
-              onClick={() => setDateFilter('')}
-              className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-clinic-muted hover:text-clinic-black"
+              onClick={resetFilters}
+              className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-clinic-black hover:bg-clinic-pinkSoft"
             >
-              All dates
+              Clear filters
             </button>
           )}
         </div>
@@ -206,11 +301,18 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
         <EmptyState
           icon={<Calendar className="h-6 w-6" />}
           title="No appointments scheduled"
-          description="Book a new patient appointment or clear the date/status filters."
+          description="Book a new patient appointment or clear the active filters."
           action={
-            <button type="button" onClick={openBook} className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white">
-              Book Appointment
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              {hasActiveFilters && (
+                <button type="button" onClick={resetFilters} className="rounded-full bg-white px-5 py-2 text-xs font-semibold text-clinic-black">
+                  Clear Filters
+                </button>
+              )}
+              <button type="button" onClick={openBook} className="rounded-full bg-clinic-black px-5 py-2 text-xs font-semibold text-white">
+                Book Appointment
+              </button>
+            </div>
           }
         />
       ) : (
@@ -300,6 +402,11 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
         title={editing ? `Edit Appointment · ${editing.appointment_code}` : 'Book New Appointment'}
       >
         <form onSubmit={handleSave} className="space-y-3.5">
+          {formError && (
+            <div className="rounded-2xl bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold">Patient *</label>
