@@ -25,6 +25,10 @@ class SlidingWindowRateLimiter:
                 )
             q.append(now)
 
+    def reset(self, key: str) -> None:
+        with self._lock:
+            self._buckets.pop(key, None)
+
     def clear(self) -> None:
         with self._lock:
             self._buckets.clear()

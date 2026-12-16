@@ -53,6 +53,11 @@ def migrate_existing_users(db: Session) -> None:
     if "otp_challenges" in inspector.get_table_names():
         db.execute(text("DROP TABLE IF EXISTS otp_challenges;"))
         db.commit()
+    if "refresh_sessions" in inspector.get_table_names():
+        cols = {c["name"] for c in inspector.get_columns("refresh_sessions")}
+        if "rotated_at" not in cols:
+            db.execute(text("ALTER TABLE refresh_sessions ADD COLUMN rotated_at TIMESTAMP NULL;"))
+            db.commit()
 
 
 def seed_database_if_empty(db: Session) -> None:

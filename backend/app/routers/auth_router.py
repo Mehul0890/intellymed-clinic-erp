@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -35,6 +36,8 @@ from app.services.seed_service import ensure_user_clinic_settings
 
 router = APIRouter(tags=["Auth & Sessions"])
 
+REFRESH_ROTATION_GRACE_SECONDS = 20
+
 
 def _now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -48,11 +51,12 @@ def _set_refresh_cookie(response: Response, raw_refresh: str) -> None:
         secure=settings.IS_PRODUCTION,
         samesite="lax",
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
-        path="/api/auth",
+        path="/api",
     )
 
 
 def _clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api")
     response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api/auth")
 
 
@@ -87,13 +91,13 @@ def _create_user_session(
 @router.post("/auth/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def signup(payload: SignupRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     ip = get_client_ip(request)
-    rate_limiter.check(f"signup:{ip}", limit=12, window_seconds=300, message="Too many signup requests. Please try again later.")
+    rate_limiter.check(f"signup:{ip}", limit=20, window_seconds=300, message="Too many signup requests. Please try again later.")
 
     if payload.password != payload.confirm_password:
         raise HTTPException(status_code=400, detail="Passwords do not match.")
     validate_password_strength(payload.password)
 
-    existing = db.query(User).filter(User.email == payload.email).first()
+    existing = db.query(User).filter(func.lower(User.email) == payload.email).first()
     if existing:
         raise HTTPException(status_code=409, detail="An account with this email is already registered.")
 
@@ -112,7 +116,7 @@ def signup(payload: SignupRequest, request: Request, response: Response, db: Ses
     db.flush()
 
     token_res = _create_user_session(db, user, request, response, ip)
-    log_security_event(db, "SIGNUP_SUCCESS", "Registered new user account and created session", user_id=user.id, email=user.email, ip_address=ip)
+    log_security_event(db, "SIGNUP_SUCCESS", "Registered new user account and created persistent 30-day session", user_id=user.id, email=user.email, ip_address=ip)
     log_audit(db, user.email, "ACCOUNT_CREATED", "User", str(user.id), "User registered and activated immediately.", owner_user_id=user.id)
     db.commit()
     return token_res
@@ -121,10 +125,10 @@ def signup(payload: SignupRequest, request: Request, response: Response, db: Ses
 @router.post("/auth/login", response_model=TokenResponse)
 def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     ip = get_client_ip(request)
-    rate_limiter.check(f"login:{ip}", limit=20, window_seconds=300, message="Too many login attempts from this network. Please wait 5 minutes.")
-    rate_limiter.check(f"login_email:{payload.email}", limit=8, window_seconds=300, message="Too many failed login attempts for this account. Please wait 5 minutes.")
+    rate_limiter.check(f"login:{ip}", limit=30, window_seconds=300, message="Too many login attempts from this network. Please wait 5 minutes.")
+    rate_limiter.check(f"login_email:{payload.email}", limit=10, window_seconds=300, message="Too many failed login attempts for this account. Please wait 5 minutes.")
 
-    user = db.query(User).filter(User.email == payload.email).first()
+    user = db.query(User).filter(func.lower(User.email) == payload.email).first()
     if not user or not verify_password(payload.password, user.password_hash):
         log_security_event(db, "LOGIN_FAILED", "Invalid email or password", user_id=user.id if user else None, email=payload.email, ip_address=ip)
         db.commit()
@@ -141,6 +145,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
             detail="Your account has been suspended. Please contact an administrator.",
         )
 
+    rate_limiter.reset(f"login_email:{payload.email}")
     token_res = _create_user_session(db, user, request, response, ip)
     log_security_event(db, "LOGIN_SUCCESS", f"User signed in ({user.role})", user_id=user.id, email=user.email, ip_address=ip)
     log_audit(db, user.email, "LOGIN", "User", str(user.id), f"User {user.email} signed in.", owner_user_id=user.id)
@@ -171,7 +176,16 @@ def refresh_session(request: Request, response: Response, db: Session = Depends(
         db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is not active.")
 
-    row.revoked_at = now
+    # Concurrent request / multi-tab rotation grace window: do not punish parallel refreshes
+    if row.rotated_at is not None:
+        elapsed = (now - row.rotated_at).total_seconds()
+        if elapsed <= REFRESH_ROTATION_GRACE_SECONDS:
+            access_token = create_access_token(user.id, user.role, user.email, user.token_version)
+            return TokenResponse(access_token=access_token, user=UserOut.model_validate(user))
+        _clear_refresh_cookie(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired. Please sign in again.")
+
+    row.rotated_at = now
     new_raw = secrets.token_urlsafe(48)
     db.add(
         RefreshSession(
@@ -227,10 +241,9 @@ def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Sessio
     rate_limiter.check(f"forgot_email:{payload.email}", limit=4, window_seconds=300, message="Too many reset requests for this email. Please wait.")
 
     generic_msg = "If an account exists for this email address, a password reset link has been sent."
-    user = db.query(User).filter(User.email == payload.email).first()
+    user = db.query(User).filter(func.lower(User.email) == payload.email).first()
     if user and user.is_active and user.account_status == "active":
         now = _now_naive()
-        # Invalidate previous unused reset tokens for this user
         db.query(PasswordResetToken).filter(
             PasswordResetToken.user_id == user.id,
             PasswordResetToken.used_at.is_(None),
@@ -295,7 +308,7 @@ def reset_password(payload: ResetPasswordRequest, request: Request, response: Re
 
     row.used_at = now
     user.password_hash = hash_password(payload.new_password)
-    user.token_version += 1  # Immediately invalidates all prior sessions
+    user.token_version += 1
     db.query(RefreshSession).filter(
         RefreshSession.user_id == user.id,
         RefreshSession.revoked_at.is_(None),

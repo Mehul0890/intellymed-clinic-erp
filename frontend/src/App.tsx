@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { AppShell } from './components/layout/AppShell';
 import { BillingDashboardView } from './components/billing/BillingDashboardView';
@@ -20,7 +20,16 @@ import { DocumentsPage } from './pages/DocumentsPage';
 import { StatisticsReportsPage } from './pages/StatisticsReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminPanelPage } from './pages/AdminPanelPage';
-import { api, clearAuthSession, downloadFile, getToken, tryRefreshSession } from './services/api';
+import {
+  api,
+  clearAuthSession,
+  consumeIntendedModule,
+  downloadFile,
+  getToken,
+  saveIntendedModule,
+  subscribeAuthSync,
+  tryRefreshSession,
+} from './services/api';
 import {
   Appointment,
   ClinicSettings,
@@ -41,6 +50,9 @@ export function App() {
     return params.get('reset_token');
   });
   const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
+  const activeModuleRef = useRef<ModuleKey>('dashboard');
+  activeModuleRef.current = activeModule;
+
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchScope>('patients');
   const [dateRange, setDateRange] = useState('week');
@@ -68,6 +80,17 @@ export function App() {
     }, 4200);
   }, []);
 
+  const resetClientWorkspace = useCallback(() => {
+    setUser(null);
+    setSummary(null);
+    setInvoices([]);
+    setPatients([]);
+    setDoctors([]);
+    setClinicSettings(null);
+    setActiveModule('dashboard');
+  }, []);
+
+  // Restore persistent 30-day session once at startup without flickering Login
   useEffect(() => {
     let active = true;
     if (resetTokenParam) {
@@ -75,9 +98,11 @@ export function App() {
       return;
     }
     tryRefreshSession()
-      .then((refreshedUser) => {
-        if (active && refreshedUser) {
-          setUser(refreshedUser);
+      .then((res) => {
+        if (!active) return;
+        if (res.status === 'authenticated') {
+          setUser(res.user);
+          setActiveModule(consumeIntendedModule());
         }
       })
       .finally(() => {
@@ -87,6 +112,23 @@ export function App() {
       active = false;
     };
   }, [resetTokenParam]);
+
+  // Multi-tab authentication synchronization
+  useEffect(() => {
+    return subscribeAuthSync(
+      () => {
+        tryRefreshSession().then((res) => {
+          if (res.status === 'authenticated') {
+            setUser(res.user);
+          }
+        });
+      },
+      () => {
+        clearAuthSession(false);
+        resetClientWorkspace();
+      }
+    );
+  }, [resetClientWorkspace]);
 
   const refreshCoreData = useCallback(
     async (range = dateRange) => {
@@ -121,23 +163,13 @@ export function App() {
 
   useEffect(() => {
     const onUnauthorized = () => {
-      setUser(null);
+      saveIntendedModule(activeModuleRef.current);
+      resetClientWorkspace();
       notify('info', 'Session expired. Please sign in again.');
     };
     window.addEventListener('intellymed-unauthorized', onUnauthorized);
     return () => window.removeEventListener('intellymed-unauthorized', onUnauthorized);
-  }, [notify]);
-
-  const resetClientWorkspace = () => {
-    clearAuthSession();
-    setUser(null);
-    setSummary(null);
-    setInvoices([]);
-    setPatients([]);
-    setDoctors([]);
-    setClinicSettings(null);
-    setActiveModule('dashboard');
-  };
+  }, [notify, resetClientWorkspace]);
 
   const handleLogout = async () => {
     try {
@@ -145,6 +177,7 @@ export function App() {
     } catch {
       // ignore network failure during logout
     }
+    clearAuthSession(true);
     resetClientWorkspace();
     notify('info', 'Signed out');
   };
@@ -152,6 +185,7 @@ export function App() {
   const handleLogoutAll = async () => {
     try {
       await api.post('/auth/logout-all');
+      clearAuthSession(true);
       resetClientWorkspace();
       notify('success', 'Signed out from all devices');
     } catch (err) {
@@ -249,7 +283,7 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center bg-clinic-cream">
         <div className="flex items-center gap-3 rounded-full bg-white px-6 py-3 text-sm font-semibold shadow-card">
           <Loader2 className="h-4 w-4 animate-spin text-clinic-black" />
-          Restoring secure session...
+          Restoring your clinic session...
         </div>
       </div>
     );
@@ -268,7 +302,7 @@ export function App() {
         onSuccess={(loggedInUser) => {
           setResetTokenParam(null);
           setUser(loggedInUser);
-          setActiveModule('dashboard');
+          setActiveModule(consumeIntendedModule());
           notify('success', `Welcome, ${loggedInUser.full_name}`);
         }}
       />

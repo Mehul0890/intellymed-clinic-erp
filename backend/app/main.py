@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
-from app.core.database import Base, SessionLocal, apply_postgres_rls_policies, engine
+from app.core.database import Base, SessionLocal, apply_postgres_rls_policies, engine, is_sqlite
 from app.routers.admin_router import router as admin_router
 from app.routers.auth_router import router as auth_router
 from app.routers.billing_router import router as billing_router
@@ -72,4 +72,8 @@ app.include_router(clinical_router, prefix=settings.API_PREFIX)
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "app": settings.APP_NAME}
+    return {
+        "status": "ok",
+        "app": settings.APP_NAME,
+        "storage": "sqlite" if is_sqlite else "postgresql",
+    }

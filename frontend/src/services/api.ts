@@ -1,4 +1,4 @@
-import { User } from '../types';
+import { ModuleKey, User } from '../types';
 
 declare global {
   interface Window {
@@ -11,9 +11,21 @@ declare global {
   }
 }
 
+const INTENDED_MODULE_KEY = 'intellymed_intended_module';
+const AUTH_SYNC_STORAGE_KEY = 'intellymed_auth_sync_event';
+
 let cachedBaseUrl: string | null = null;
 let inMemoryToken: string | null = null;
-let refreshPromise: Promise<User | null> | null = null;
+let authGeneration = 0;
+let refreshPromise: Promise<RefreshResult> | null = null;
+
+const authChannel =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('intellymed-auth') : null;
+
+export type RefreshResult =
+  | { status: 'authenticated'; user: User }
+  | { status: 'unauthenticated' }
+  | { status: 'network_error' };
 
 export async function getApiBase(): Promise<string> {
   if (cachedBaseUrl) return cachedBaseUrl;
@@ -36,17 +48,83 @@ export function getToken(): string | null {
   return inMemoryToken;
 }
 
-export function setAuthSession(token: string): void {
+export function saveIntendedModule(mod: ModuleKey): void {
+  try {
+    sessionStorage.setItem(INTENDED_MODULE_KEY, mod);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function consumeIntendedModule(): ModuleKey {
+  try {
+    const val = sessionStorage.getItem(INTENDED_MODULE_KEY) as ModuleKey | null;
+    sessionStorage.removeItem(INTENDED_MODULE_KEY);
+    return val || 'dashboard';
+  } catch {
+    return 'dashboard';
+  }
+}
+
+function broadcastAuthEvent(type: 'SIGNED_IN' | 'SIGNED_OUT'): void {
+  const payload = { type, ts: Date.now() };
+  try {
+    authChannel?.postMessage(payload);
+    localStorage.setItem(AUTH_SYNC_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage/channel errors
+  }
+}
+
+export function setAuthSession(token: string, broadcast = true): void {
+  authGeneration += 1;
   inMemoryToken = token;
+  if (broadcast) {
+    broadcastAuthEvent('SIGNED_IN');
+  }
 }
 
-export function clearAuthSession(): void {
+export function clearAuthSession(broadcast = true): void {
+  authGeneration += 1;
   inMemoryToken = null;
+  if (broadcast) {
+    broadcastAuthEvent('SIGNED_OUT');
+  }
 }
 
-export async function tryRefreshSession(): Promise<User | null> {
+export function subscribeAuthSync(
+  onRemoteSignIn: () => void,
+  onRemoteSignOut: () => void
+): () => void {
+  const handlePayload = (payload: { type?: string } | null) => {
+    if (!payload) return;
+    if (payload.type === 'SIGNED_OUT') onRemoteSignOut();
+    else if (payload.type === 'SIGNED_IN') onRemoteSignIn();
+  };
+
+  const onChannelMessage = (ev: MessageEvent) => handlePayload(ev.data);
+  const onStorage = (ev: StorageEvent) => {
+    if (ev.key === AUTH_SYNC_STORAGE_KEY && ev.newValue) {
+      try {
+        handlePayload(JSON.parse(ev.newValue));
+      } catch {
+        // ignore parse errors
+      }
+    }
+  };
+
+  authChannel?.addEventListener('message', onChannelMessage);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    authChannel?.removeEventListener('message', onChannelMessage);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+export async function tryRefreshSession(): Promise<RefreshResult> {
   if (refreshPromise) return refreshPromise;
-  refreshPromise = (async () => {
+  const startGen = authGeneration;
+  refreshPromise = (async (): Promise<RefreshResult> => {
     try {
       const base = await getApiBase();
       const res = await fetch(`${base}/auth/refresh`, {
@@ -57,15 +135,26 @@ export async function tryRefreshSession(): Promise<User | null> {
           'X-Requested-With': 'XMLHttpRequest',
         },
       });
-      if (!res.ok) {
-        clearAuthSession();
-        return null;
+
+      // If user already signed in/out while refresh was in flight, do not overwrite newer state
+      if (authGeneration !== startGen) {
+        return { status: 'network_error' };
       }
+
+      if (res.status === 401 || res.status === 403) {
+        inMemoryToken = null;
+        return { status: 'unauthenticated' };
+      }
+
+      if (!res.ok) {
+        return { status: 'network_error' };
+      }
+
       const data = (await res.json()) as { access_token: string; user: User };
-      setAuthSession(data.access_token);
-      return data.user;
+      inMemoryToken = data.access_token;
+      return { status: 'authenticated', user: data.user };
     } catch {
-      return null;
+      return { status: 'network_error' };
     } finally {
       refreshPromise = null;
     }
@@ -91,12 +180,16 @@ async function request<T>(path: string, options: RequestInit = {}, allowRetry = 
   });
 
   if (res.status === 401 && allowRetry && !path.startsWith('/auth/')) {
-    const refreshedUser = await tryRefreshSession();
-    if (refreshedUser && inMemoryToken) {
+    const refreshResult = await tryRefreshSession();
+    if (refreshResult.status === 'authenticated' && inMemoryToken) {
       return request<T>(path, options, false);
     }
-    clearAuthSession();
-    window.dispatchEvent(new Event('intellymed-unauthorized'));
+    if (refreshResult.status === 'unauthenticated') {
+      clearAuthSession(false);
+      window.dispatchEvent(new Event('intellymed-unauthorized'));
+    } else {
+      throw new Error('Temporary connection issue while verifying your session. Please retry.');
+    }
   }
 
   if (!res.ok) {
@@ -122,8 +215,8 @@ export async function downloadFile(path: string, filename: string, method: 'GET'
 
   let res = await fetch(`${base}${path}`, { method, headers, credentials: 'include' });
   if (res.status === 401) {
-    const refreshed = await tryRefreshSession();
-    if (refreshed && inMemoryToken) {
+    const refreshResult = await tryRefreshSession();
+    if (refreshResult.status === 'authenticated' && inMemoryToken) {
       headers.set('Authorization', `Bearer ${inMemoryToken}`);
       res = await fetch(`${base}${path}`, { method, headers, credentials: 'include' });
     }

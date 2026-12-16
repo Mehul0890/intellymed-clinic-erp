@@ -60,6 +60,7 @@ class RefreshSession(Base):
     user_agent = Column(String(255), nullable=True)
     ip_address = Column(String(64), nullable=True)
     expires_at = Column(DateTime, nullable=False)
+    rotated_at = Column(DateTime, nullable=True)
     revoked_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow, nullable=False)
 
