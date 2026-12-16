@@ -22,6 +22,7 @@ backend/backups/*
 # Environment & IDE
 .env
 .env.*
+!.env.example
 .vercel
 .DS_Store
 Thumbs.db

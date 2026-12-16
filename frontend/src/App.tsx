@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { AppShell } from './components/layout/AppShell';
 import { BillingDashboardView } from './components/billing/BillingDashboardView';
 import {
@@ -18,7 +19,8 @@ import { ChatsCallsPage } from './pages/ChatsCallsPage';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { StatisticsReportsPage } from './pages/StatisticsReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { api, clearAuthSession, downloadFile, getStoredUser, getToken } from './services/api';
+import { AdminPanelPage } from './pages/AdminPanelPage';
+import { api, clearAuthSession, downloadFile, getToken, tryRefreshSession } from './services/api';
 import {
   Appointment,
   ClinicSettings,
@@ -32,8 +34,9 @@ import {
 } from './types';
 
 export function App() {
-  const [user, setUser] = useState<User | null>(() => (getToken() ? getStoredUser<User>() : null));
-  const [activeModule, setActiveModule] = useState<ModuleKey>('billing');
+  const [user, setUser] = useState<User | null>(null);
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchScope>('patients');
   const [dateRange, setDateRange] = useState('week');
@@ -59,6 +62,22 @@ export function App() {
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4200);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    tryRefreshSession()
+      .then((refreshedUser) => {
+        if (active && refreshedUser) {
+          setUser(refreshedUser);
+        }
+      })
+      .finally(() => {
+        if (active) setBootstrapping(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const refreshCoreData = useCallback(
@@ -101,12 +120,35 @@ export function App() {
     return () => window.removeEventListener('intellymed-unauthorized', onUnauthorized);
   }, [notify]);
 
-  const handleLogout = () => {
+  const resetClientWorkspace = () => {
     clearAuthSession();
     setUser(null);
     setSummary(null);
     setInvoices([]);
+    setPatients([]);
+    setDoctors([]);
+    setClinicSettings(null);
+    setActiveModule('dashboard');
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // ignore network failure during logout
+    }
+    resetClientWorkspace();
     notify('info', 'Signed out');
+  };
+
+  const handleLogoutAll = async () => {
+    try {
+      await api.post('/auth/logout-all');
+      resetClientWorkspace();
+      notify('success', 'Signed out from all devices');
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to revoke sessions');
+    }
   };
 
   const handleSearchSubmit = () => {
@@ -194,11 +236,23 @@ export function App() {
     }
   };
 
+  if (bootstrapping) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-clinic-cream">
+        <div className="flex items-center gap-3 rounded-full bg-white px-6 py-3 text-sm font-semibold shadow-card">
+          <Loader2 className="h-4 w-4 animate-spin text-clinic-black" />
+          Restoring secure session...
+        </div>
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <LoginPage
         onSuccess={(loggedInUser) => {
           setUser(loggedInUser);
+          setActiveModule('dashboard');
           notify('success', `Welcome, ${loggedInUser.full_name}`);
         }}
       />
@@ -229,6 +283,19 @@ export function App() {
         toasts={toasts}
         onDismissToast={(id) => setToasts((p) => p.filter((x) => x.id !== id))}
       >
+        {activeModule === 'dashboard' && (
+          <OverviewDashboardPage
+            user={user}
+            summary={summary}
+            currencySymbol={currencySymbol}
+            dateRange={dateRange}
+            onDateRangeChange={setDateRange}
+            onNavigate={setActiveModule}
+            onBillAppointment={handleOpenNewInvoice}
+            onNewInvoice={() => handleOpenNewInvoice()}
+          />
+        )}
+
         {activeModule === 'billing' && (
           <BillingDashboardView
             summary={summary}
@@ -241,18 +308,6 @@ export function App() {
             onOpenPreviewInvoice={setPreviewInvoice}
             onOpenRecordPayment={setPaymentInvoice}
             onMarkInvoiceSent={handleMarkInvoiceSent}
-          />
-        )}
-
-        {activeModule === 'dashboard' && (
-          <OverviewDashboardPage
-            summary={summary}
-            currencySymbol={currencySymbol}
-            dateRange={dateRange}
-            onDateRangeChange={setDateRange}
-            onNavigate={setActiveModule}
-            onBillAppointment={handleOpenNewInvoice}
-            onNewInvoice={() => handleOpenNewInvoice()}
           />
         )}
 
@@ -325,8 +380,13 @@ export function App() {
             currentUser={user}
             settings={clinicSettings}
             onSettingsUpdated={setClinicSettings}
+            onLogoutAll={handleLogoutAll}
             onNotify={notify}
           />
+        )}
+
+        {activeModule === 'admin' && (
+          <AdminPanelPage currentUser={user} onNotify={notify} />
         )}
       </AppShell>
 
@@ -334,7 +394,7 @@ export function App() {
         open={builderOpen}
         onClose={() => setBuilderOpen(false)}
         patients={patients}
-        defaultTaxPercent={clinicSettings?.default_tax_percent ?? 5}
+        defaultTaxPercent={clinicSettings?.default_tax_percent ?? 0}
         currencySymbol={currencySymbol}
         editInvoice={editInvoice}
         prefillAppointment={prefillAppointment}

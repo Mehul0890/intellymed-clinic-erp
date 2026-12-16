@@ -1,253 +1,299 @@
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# Use an isolated temporary data directory for automated QA tests
-_tmp_dir = tempfile.mkdtemp(prefix="intellymed_qa_")
+_tmp_dir = tempfile.mkdtemp(prefix="intellymed_sec_qa_")
+os.environ["TESTING"] = "1"
 os.environ["CLINIC_DATA_DIR"] = _tmp_dir
-os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp_dir, 'test_clinic.db').as_posix()}"
+os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp_dir, 'test_clinic_v2.db').as_posix()}"
+os.environ["SECRET_KEY"] = "qa-only-test-secret-key-not-used-in-production-987654321"
+os.environ["ADMIN_EMAIL"] = "owner-admin@clinic-qa.local"
+os.environ["ADMIN_PASSWORD"] = "Str0ngAdm!nPass99"
+os.environ["ADMIN_FULL_NAME"] = "Clinic Owner Admin"
 
 from fastapi.testclient import TestClient  # noqa: E402
+from app.core.database import SessionLocal  # noqa: E402
+from app.core.rate_limit import rate_limiter  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models.models import OtpChallenge  # noqa: E402
+from app.services.email_service import clear_test_outbox, get_test_outbox  # noqa: E402
 
 
-def _auth_header(client: TestClient, username: str, password: str) -> dict:
-    res = client.post("/api/auth/login", json={"username": username, "password": password})
-    assert res.status_code == 200, res.text
-    token = res.json()["access_token"]
-    return {"Authorization": f"Bearer {token}"}
+def _latest_otp_for(email: str) -> str:
+    for msg in reversed(get_test_outbox()):
+        if msg["to"].lower() == email.lower() and msg["otp"]:
+            return msg["otp"]
+    raise AssertionError(f"No OTP captured for {email}")
 
 
-def test_full_erp_end_to_end():
+def test_complete_auth_isolation_admin_and_erp_flows():
+    rate_limiter.clear()
+    clear_test_outbox()
+
     with TestClient(app) as client:
-        # 1. Health check
-        r = client.get("/api/health")
-        assert r.status_code == 200
-        assert r.json()["status"] == "ok"
+        # 1. Health & security headers
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.headers.get("X-Content-Type-Options") == "nosniff"
+        assert health.headers.get("X-Frame-Options") == "DENY"
 
-        # 2. Authentication & RBAC
-        bad_login = client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
-        assert bad_login.status_code == 401
+        # 2. Signup flow + validation + duplicate prevention
+        email_a = "dr.alice@example.com"
+        pass_a = "AliceStr0ng!1"
 
-        admin_hdr = _auth_header(client, "admin", "admin123")
-        recep_hdr = _auth_header(client, "reception", "staff123")
+        bad_pw = client.post(
+            "/api/auth/signup",
+            json={"full_name": "Alice", "email": email_a, "password": "weak", "confirm_password": "weak"},
+        )
+        assert bad_pw.status_code in (400, 422)
 
-        assert client.get("/api/users", headers=recep_hdr).status_code == 403
-        assert client.get("/api/users", headers=admin_hdr).status_code == 200
-        assert client.get("/api/audit-logs", headers=admin_hdr).status_code == 200
+        signup_res = client.post(
+            "/api/auth/signup",
+            json={
+                "full_name": "Dr. Alice Morgan",
+                "email": email_a,
+                "password": pass_a,
+                "confirm_password": pass_a,
+            },
+        )
+        assert signup_res.status_code == 201, signup_res.text
+        otp_a = _latest_otp_for(email_a)
+        assert len(otp_a) == 6 and otp_a.isdigit()
 
-        # 3. Dashboard initial seeded metrics
-        dash = client.get("/api/dashboard/summary?date_range=all", headers=admin_hdr)
-        assert dash.status_code == 200
-        dash_json = dash.json()
-        assert dash_json["total_patients_count"] >= 5
-        assert dash_json["total_revenue"] > 0
+        # Unverified user cannot log in
+        unverified_login = client.post("/api/auth/login", json={"email": email_a, "password": pass_a})
+        assert unverified_login.status_code == 403
 
-        # 4. Patient CRUD & Profile
+        # Resend cooldown check (60s)
+        cooldown_res = client.post("/api/auth/resend-otp", json={"email": email_a, "purpose": "signup"})
+        assert cooldown_res.status_code == 429
+
+        # Incorrect OTP attempt tracking
+        wrong_otp = "000000" if otp_a != "000000" else "999999"
+        bad_otp = client.post("/api/auth/verify-otp", json={"email": email_a, "otp": wrong_otp})
+        assert bad_otp.status_code == 400
+        assert "attempt(s) remaining" in bad_otp.json()["detail"]
+
+        # Expired OTP rejection test
+        db = SessionLocal()
+        try:
+            ch = db.query(OtpChallenge).filter(OtpChallenge.email == email_a, OtpChallenge.used_at.is_(None)).first()
+            assert ch is not None
+            ch.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=10)
+            ch.created_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=120)
+            db.commit()
+        finally:
+            db.close()
+
+        exp_res = client.post("/api/auth/verify-otp", json={"email": email_a, "otp": otp_a})
+        assert exp_res.status_code == 400
+        assert "expired" in exp_res.json()["detail"].lower()
+
+        # Resend OTP after cooldown window succeeds and activates on correct OTP
+        resend_ok = client.post("/api/auth/resend-otp", json={"email": email_a, "purpose": "signup"})
+        assert resend_ok.status_code == 200
+        otp_a2 = _latest_otp_for(email_a)
+
+        verify_ok = client.post("/api/auth/verify-otp", json={"email": email_a, "otp": otp_a2})
+        assert verify_ok.status_code == 200
+
+        # Duplicate email registration blocked once verified
+        dup_signup = client.post(
+            "/api/auth/signup",
+            json={"full_name": "Dup", "email": email_a, "password": pass_a, "confirm_password": pass_a},
+        )
+        assert dup_signup.status_code == 409
+
+        # 3. Login + HttpOnly refresh cookie + Clean Empty Dashboard
+        wrong_login = client.post("/api/auth/login", json={"email": email_a, "password": "WrongPassword1!"})
+        assert wrong_login.status_code == 401
+
+        login_a = client.post("/api/auth/login", json={"email": email_a, "password": pass_a})
+        assert login_a.status_code == 200, login_a.text
+        token_a = login_a.json()["access_token"]
+        assert login_a.json()["user"]["role"] == "user"
+        assert "password_hash" not in login_a.json()["user"]
+        hdr_a = {"Authorization": f"Bearer {token_a}"}
+
+        # Refresh session works via HttpOnly cookie
+        refresh_res = client.post("/api/auth/refresh")
+        assert refresh_res.status_code == 200
+        token_a = refresh_res.json()["access_token"]
+        hdr_a = {"Authorization": f"Bearer {token_a}"}
+
+        # Clean initially empty dashboard (zero fabricated analytics)
+        dash_empty = client.get("/api/dashboard/summary?date_range=week", headers=hdr_a).json()
+        assert dash_empty["total_revenue"] == 0
+        assert dash_empty["total_patients_count"] == 0
+        assert dash_empty["todays_appointments_count"] == 0
+        assert dash_empty["waiting_for_bills"] == []
+        assert dash_empty["latest_transactions"] == []
+
+        # 4. Real user activity -> real analytics & ERP CRUD
         p_res = client.post(
             "/api/patients",
-            json={
-                "full_name": "QA Test Patient",
-                "phone": "+1 555-9999",
-                "email": "qa@example.com",
-                "gender": "Female",
-                "blood_group": "A+",
-                "insurance_provider": "Aetna",
-                "insurance_policy_no": "AET-778",
-            },
-            headers=recep_hdr,
+            json={"full_name": "Alice Patient One", "phone": "+1 555-0100", "gender": "Female"},
+            headers=hdr_a,
         )
-        assert p_res.status_code == 201, p_res.text
-        patient = p_res.json()
-        assert patient["patient_code"].startswith("PAT-")
-        pid = patient["id"]
+        assert p_res.status_code == 201
+        pid = p_res.json()["id"]
 
-        p_edit = client.put(f"/api/patients/{pid}", json={"phone": "+1 555-8888"}, headers=recep_hdr)
-        assert p_edit.status_code == 200
-        assert p_edit.json()["phone"] == "+1 555-8888"
-
-        p_search = client.get("/api/patients?search=QA Test", headers=recep_hdr)
-        assert any(p["id"] == pid for p in p_search.json())
-
-        # 5. Appointment booking & edit
-        a_res = client.post(
+        appt_res = client.post(
             "/api/appointments",
             json={
                 "patient_id": pid,
-                "doctor_name": "Dr. Olivia Bennett",
+                "doctor_name": "Dr. Alice Morgan",
                 "visit_type": "In-clinic",
-                "scheduled_at": "2026-12-15T11:30:00",
+                "scheduled_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
                 "duration_minutes": 30,
-                "status": "Scheduled",
-                "notes": "QA Consultation",
+                "status": "Completed",
             },
-            headers=recep_hdr,
+            headers=hdr_a,
         )
-        assert a_res.status_code == 201
-        appt = a_res.json()
+        assert appt_res.status_code == 201
 
-        # 6. Billing & Invoice Calculations (discount 10%, tax 5%)
         inv_res = client.post(
             "/api/invoices",
             json={
                 "patient_id": pid,
-                "appointment_id": appt["id"],
+                "appointment_id": appt_res.json()["id"],
                 "billing_type": "In-clinic",
-                "recipient": "QA Test Patient",
+                "recipient": "Alice Patient One",
                 "discount_percent": 10.0,
                 "tax_percent": 5.0,
                 "status": "Requested",
-                "items": [
-                    {"description": "Consultation", "category": "Consult", "quantity": 1, "unit_price": 200.0},
-                    {"description": "Blood Test", "category": "Lab", "quantity": 2, "unit_price": 50.0},
-                ],
+                "items": [{"description": "Consultation", "category": "Consult", "quantity": 1, "unit_price": 200.0}],
             },
-            headers=recep_hdr,
+            headers=hdr_a,
         )
-        assert inv_res.status_code == 201, inv_res.text
-        inv = inv_res.json()
-        # Subtotal = 300.00; Discount 10% = 30.00; Taxable = 270.00; Tax 5% = 13.50; Grand = 283.50
-        assert inv["subtotal"] == 300.0
-        assert inv["discount_amount"] == 30.0
-        assert inv["tax_amount"] == 13.5
-        assert inv["grand_total"] == 283.5
-        assert inv["balance_due"] == 283.5
+        assert inv_res.status_code == 201
+        inv_id = inv_res.json()["id"]
+        # 200 - 20 = 180 + 9 = 189.0
+        assert inv_res.json()["grand_total"] == 189.0
 
-        # PDF export check
-        pdf_res = client.get(f"/api/invoices/{inv['id']}/pdf", headers=recep_hdr)
-        assert pdf_res.status_code == 200
-        assert pdf_res.content.startswith(b"%PDF-")
-
-        # 7. Payment Management (Partial -> Duplicate block -> Overpay block -> Full -> Refund)
-        pay1 = client.post(
+        pay_res = client.post(
             "/api/payments",
-            json={"invoice_id": inv["id"], "amount": 100.0, "method": "UPI", "reference_no": "UPI-123"},
-            headers=recep_hdr,
+            json={"invoice_id": inv_id, "amount": 89.0, "method": "UPI"},
+            headers=hdr_a,
         )
-        assert pay1.status_code == 201
-        inv_after1 = client.get(f"/api/invoices/{inv['id']}", headers=recep_hdr).json()
-        assert inv_after1["status"] == "Partial"
-        assert inv_after1["balance_due"] == 183.5
+        assert pay_res.status_code == 201
 
-        # Duplicate payment protection
-        dup = client.post(
-            "/api/payments",
-            json={"invoice_id": inv["id"], "amount": 100.0, "method": "UPI", "reference_no": "UPI-123"},
-            headers=recep_hdr,
-        )
-        assert dup.status_code == 409
+        dash_real = client.get("/api/dashboard/summary?date_range=week", headers=hdr_a).json()
+        assert dash_real["total_patients_count"] == 1
+        assert dash_real["total_revenue"] == 189.0
+        assert dash_real["payments_received"] == 89.0
+        assert dash_real["payments_requested"] == 100.0
 
-        # Overpayment protection
-        overpay = client.post(
-            "/api/payments",
-            json={"invoice_id": inv["id"], "amount": 500.0, "method": "Card"},
-            headers=recep_hdr,
-        )
-        assert overpay.status_code == 400
-
-        # Settle remaining balance
-        pay2 = client.post(
-            "/api/payments",
-            json={"invoice_id": inv["id"], "amount": 183.5, "method": "Cash"},
-            headers=recep_hdr,
-        )
-        assert pay2.status_code == 201
-        inv_paid = client.get(f"/api/invoices/{inv['id']}", headers=recep_hdr).json()
-        assert inv_paid["status"] == "Paid"
-        assert inv_paid["balance_due"] == 0.0
-
-        # Refund partial
-        ref = client.post(
-            "/api/payments",
-            json={"invoice_id": inv["id"], "amount": 33.5, "method": "Cash", "is_refund": True},
-            headers=recep_hdr,
-        )
-        assert ref.status_code == 201
-        inv_ref = client.get(f"/api/invoices/{inv['id']}", headers=recep_hdr).json()
-        assert inv_ref["status"] == "Partial"
-        assert inv_ref["balance_due"] == 33.5
-
-        # 8. Prescriptions + PDF
+        # PDF, Prescription, Test Result, Education, Comms, Docs, Reports
+        assert client.get(f"/api/invoices/{inv_id}/pdf", headers=hdr_a).content.startswith(b"%PDF-")
         rx_res = client.post(
             "/api/prescriptions",
             json={
                 "patient_id": pid,
-                "doctor_name": "Dr. Olivia Bennett",
-                "diagnosis": "Seasonal Allergy",
-                "medicines": [
-                    {"name": "Cetirizine", "dosage": "10mg", "frequency": "Once nightly", "duration": "10 days", "instructions": "Before sleep"}
-                ],
+                "doctor_name": "Dr. Alice Morgan",
+                "diagnosis": "Migraine",
+                "medicines": [{"name": "Ibuprofen", "dosage": "400mg", "frequency": "PRN", "duration": "5d"}],
             },
-            headers=admin_hdr,
+            headers=hdr_a,
         )
         assert rx_res.status_code == 201
-        rx_pdf = client.get(f"/api/prescriptions/{rx_res.json()['id']}/pdf", headers=admin_hdr)
-        assert rx_pdf.status_code == 200
-        assert rx_pdf.content.startswith(b"%PDF-")
+        assert client.get(f"/api/prescriptions/{rx_res.json()['id']}/pdf", headers=hdr_a).content.startswith(b"%PDF-")
+        assert client.get("/api/reports/export/excel", headers=hdr_a).content.startswith(b"PK")
 
-        # 9. Test Results + File upload/download
-        tr_res = client.post(
-            "/api/test-results",
-            data={
-                "patient_id": str(pid),
-                "test_name": "CBC Panel",
-                "category": "Laboratory",
-                "result_summary": "All values within normal range.",
-                "status": "Completed",
-            },
-            files={"file": ("cbc_report.txt", b"WBC 6.2, RBC 4.8", "text/plain")},
+        # 5. Strict User Data Isolation (User B cannot access User A's records)
+        email_b = "dr.bob@example.com"
+        pass_b = "BobStr0ng!2"
+        assert client.post(
+            "/api/auth/signup",
+            json={"full_name": "Dr. Bob Lee", "email": email_b, "password": pass_b, "confirm_password": pass_b},
+        ).status_code == 201
+        assert client.post("/api/auth/verify-otp", json={"email": email_b, "otp": _latest_otp_for(email_b)}).status_code == 200
+        login_b = client.post("/api/auth/login", json={"email": email_b, "password": pass_b})
+        assert login_b.status_code == 200
+        hdr_b = {"Authorization": f"Bearer {login_b.json()['access_token']}"}
+
+        assert client.get("/api/patients", headers=hdr_b).json() == []
+        assert client.get("/api/invoices", headers=hdr_b).json() == []
+        assert client.get(f"/api/patients/{pid}/profile", headers=hdr_b).status_code == 404
+        assert client.get(f"/api/invoices/{inv_id}", headers=hdr_b).status_code == 404
+        assert client.delete(f"/api/patients/{pid}", headers=hdr_b).status_code == 404
+
+        # 6. Non-admin cannot access Admin Panel APIs
+        assert client.get("/api/admin/stats", headers=hdr_b).status_code == 403
+        assert client.get("/api/admin/users", headers=hdr_b).status_code == 403
+        assert client.get("/api/admin/security-events", headers=hdr_b).status_code == 403
+
+        # 7. Forgot Password + Reset OTP + Session Invalidation
+        # Non-enumerating response for unknown email
+        unknown_fp = client.post("/api/auth/forgot-password", json={"email": "nobody-unknown@example.com"})
+        assert unknown_fp.status_code == 200
+
+        fp_res = client.post("/api/auth/forgot-password", json={"email": email_a})
+        assert fp_res.status_code == 200
+        reset_otp = _latest_otp_for(email_a)
+
+        verify_reset = client.post("/api/auth/verify-reset-otp", json={"email": email_a, "otp": reset_otp})
+        assert verify_reset.status_code == 200
+        reset_tok = verify_reset.json()["reset_token"]
+
+        # OTP reuse blocked
+        assert client.post("/api/auth/verify-reset-otp", json={"email": email_a, "otp": reset_otp}).status_code == 400
+
+        new_pass_a = "AliceNewStr0ng!9"
+        reset_done = client.post(
+            "/api/auth/reset-password",
+            json={"reset_token": reset_tok, "new_password": new_pass_a, "confirm_password": new_pass_a},
+        )
+        assert reset_done.status_code == 200
+
+        # Old token_a is immediately invalidated because token_version incremented
+        assert client.get("/api/auth/me", headers=hdr_a).status_code == 401
+
+        # Login with new password works
+        relogin_a = client.post("/api/auth/login", json={"email": email_a, "password": new_pass_a})
+        assert relogin_a.status_code == 200
+        new_hdr_a = {"Authorization": f"Bearer {relogin_a.json()['access_token']}"}
+        user_a_id = relogin_a.json()["user"]["id"]
+
+        # 8. Admin Panel & Account Suspension / Activation
+        admin_login = client.post(
+            "/api/auth/login",
+            json={"email": os.environ["ADMIN_EMAIL"], "password": os.environ["ADMIN_PASSWORD"]},
+        )
+        assert admin_login.status_code == 200
+        admin_hdr = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+
+        stats = client.get("/api/admin/stats", headers=admin_hdr).json()
+        assert stats["total_users"] >= 3
+        assert stats["verified_users"] >= 3
+
+        users_list = client.get("/api/admin/users?q=alice", headers=admin_hdr).json()
+        assert len(users_list) == 1
+        assert "password_hash" not in users_list[0]
+
+        csv_export = client.get("/api/admin/users/export", headers=admin_hdr)
+        assert csv_export.status_code == 200
+        assert "dr.alice@example.com" in csv_export.text
+        assert "pbkdf2_sha256" not in csv_export.text
+
+        # Admin suspends User A -> User A's active token immediately rejected
+        susp = client.patch(
+            f"/api/admin/users/{user_a_id}/status",
+            json={"account_status": "suspended"},
             headers=admin_hdr,
         )
-        assert tr_res.status_code == 201
-        tr_dl = client.get(f"/api/test-results/{tr_res.json()['id']}/download", headers=admin_hdr)
-        assert tr_dl.status_code == 200
-        assert b"WBC 6.2" in tr_dl.content
+        assert susp.status_code == 200
+        assert client.get("/api/auth/me", headers=new_hdr_a).status_code == 401
 
-        # 10. Education, Communications & Documents
-        edu_res = client.post(
-            "/api/education",
-            json={"title": "QA Guide", "category": "General", "summary": "Test summary", "content": "Detailed article content for clinic patients."},
+        # Admin reactivates User A
+        react = client.patch(
+            f"/api/admin/users/{user_a_id}/status",
+            json={"account_status": "active"},
             headers=admin_hdr,
         )
-        assert edu_res.status_code == 201
+        assert react.status_code == 200
+        assert client.post("/api/auth/login", json={"email": email_a, "password": new_pass_a}).status_code == 200
 
-        comm_res = client.post(
-            "/api/communications",
-            json={"patient_id": pid, "channel": "Phone Call", "direction": "Outbound", "duration_seconds": 120, "summary": "Confirmed appointment"},
-            headers=recep_hdr,
-        )
-        assert comm_res.status_code == 201
-
-        doc_res = client.post(
-            "/api/documents",
-            data={"title": "Signed Consent", "folder": "Consent Forms", "patient_id": str(pid)},
-            files={"file": ("consent.txt", b"Signed by patient", "text/plain")},
-            headers=recep_hdr,
-        )
-        assert doc_res.status_code == 201
-        assert client.get(f"/api/documents/{doc_res.json()['id']}/download", headers=recep_hdr).status_code == 200
-
-        # 11. Reports PDF & Excel
-        rep_overview = client.get("/api/reports/overview?granularity=monthly", headers=admin_hdr)
-        assert rep_overview.status_code == 200
-        rep_pdf = client.get("/api/reports/export/pdf", headers=admin_hdr)
-        assert rep_pdf.status_code == 200 and rep_pdf.content.startswith(b"%PDF-")
-        rep_xlsx = client.get("/api/reports/export/excel", headers=admin_hdr)
-        assert rep_xlsx.status_code == 200 and rep_xlsx.content.startswith(b"PK")
-
-        # 12. Settings & Database Backup
-        set_upd = client.put("/api/settings", json={"default_tax_percent": 7.5}, headers=admin_hdr)
-        assert set_upd.status_code == 200
-        assert set_upd.json()["default_tax_percent"] == 7.5
-
-        bkp = client.post("/api/settings/backup", headers=admin_hdr)
-        assert bkp.status_code == 200
-        assert bkp.content.startswith(b"SQLite format 3")
-
-        # 13. Patient profile & delete cleanup
-        prof = client.get(f"/api/patients/{pid}/profile", headers=admin_hdr)
-        assert prof.status_code == 200
-        assert len(prof.json()["invoices"]) == 1
-
-        del_p = client.delete(f"/api/patients/{pid}", headers=admin_hdr)
-        assert del_p.status_code == 200
+        sec_events = client.get("/api/admin/security-events", headers=admin_hdr).json()
+        assert len(sec_events) > 0

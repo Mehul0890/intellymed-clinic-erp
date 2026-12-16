@@ -1,40 +1,107 @@
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _clean_email(v: str) -> str:
+    val = v.strip().lower()
+    if "@" not in val or "." not in val.split("@")[-1]:
+        raise ValueError("Please enter a valid email address.")
+    return val
 
 
 # --- Auth & Users ---
-class LoginRequest(BaseModel):
-    username: str
-    password: str
-
-
-class UserBase(BaseModel):
-    username: str = Field(..., min_length=3, max_length=64)
+class SignupRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=120)
     email: str = Field(..., min_length=5, max_length=160)
-    role: str = Field(default="receptionist", pattern="^(admin|doctor|receptionist)$")
-    specialty: Optional[str] = None
-    phone: Optional[str] = None
-    is_active: bool = True
+    password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _clean_email(v)
 
 
-class UserCreate(UserBase):
-    password: str = Field(..., min_length=6)
+class VerifyOtpRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+    otp: str = Field(..., pattern=r"^\d{6}$")
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _clean_email(v)
 
 
-class UserUpdate(BaseModel):
-    full_name: Optional[str] = None
-    email: Optional[str] = None
-    role: Optional[str] = Field(default=None, pattern="^(admin|doctor|receptionist)$")
-    specialty: Optional[str] = None
-    phone: Optional[str] = None
-    is_active: Optional[bool] = None
-    password: Optional[str] = Field(default=None, min_length=6)
+class ResendOtpRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+    purpose: str = Field(default="signup", pattern="^(signup|reset_password)$")
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _clean_email(v)
 
 
-class UserOut(UserBase):
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+    password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _clean_email(v)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _clean_email(v)
+
+
+class VerifyResetOtpResponse(BaseModel):
+    reset_token: str
+    message: str
+
+
+class ResetPasswordRequest(BaseModel):
+    reset_token: str = Field(..., min_length=10)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str = Field(..., min_length=8, max_length=128)
+
+
+class UserOut(BaseModel):
     id: int
+    uid: str
+    full_name: str
+    email: str
+    role: str
+    specialty: Optional[str] = None
+    phone: Optional[str] = None
+    email_verified: bool
+    account_status: str
+    subscription_status: str
+    is_active: bool
+    last_login_at: Optional[datetime] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AdminUserStatusUpdate(BaseModel):
+    account_status: str = Field(..., pattern="^(active|suspended)$")
+
+
+class SecurityEventOut(BaseModel):
+    id: int
+    user_id: Optional[int] = None
+    email: Optional[str] = None
+    event_type: str
+    ip_address: Optional[str] = None
+    details: str
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

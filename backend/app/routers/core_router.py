@@ -43,8 +43,9 @@ def get_dashboard_summary(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    uid = current_user.id
     cutoff = _date_cutoff(date_range)
-    inv_q = db.query(Invoice).filter(Invoice.status != "Cancelled")
+    inv_q = db.query(Invoice).filter(Invoice.owner_user_id == uid, Invoice.status != "Cancelled")
     if cutoff:
         inv_q = inv_q.filter(Invoice.send_date >= cutoff)
     invoices = inv_q.all()
@@ -67,15 +68,24 @@ def get_dashboard_summary(
 
     todays_appointments_count = (
         db.query(Appointment)
-        .filter(Appointment.scheduled_at >= today_start, Appointment.scheduled_at < today_end, Appointment.status != "Cancelled")
+        .filter(
+            Appointment.owner_user_id == uid,
+            Appointment.scheduled_at >= today_start,
+            Appointment.scheduled_at < today_end,
+            Appointment.status != "Cancelled",
+        )
         .count()
     )
-    total_patients_count = db.query(Patient).count()
+    total_patients_count = db.query(Patient).filter(Patient.owner_user_id == uid).count()
 
     waiting_appts = (
         db.query(Appointment)
         .options(joinedload(Appointment.patient))
-        .filter(Appointment.billed == False, Appointment.status != "Cancelled")
+        .filter(
+            Appointment.owner_user_id == uid,
+            Appointment.billed == False,
+            Appointment.status != "Cancelled",
+        )
         .order_by(Appointment.scheduled_at.asc())
         .limit(6)
         .all()
@@ -102,12 +112,17 @@ def get_dashboard_summary(
 
     latest_payments = (
         db.query(Payment)
+        .filter(Payment.owner_user_id == uid)
         .order_by(Payment.paid_at.desc())
         .limit(6)
         .all()
     )
-    patient_map = {p.id: p.full_name for p in db.query(Patient).all()}
-    inv_map = {i.id: i.invoice_number for i in db.query(Invoice).all()}
+    patient_map = {
+        p.id: p.full_name for p in db.query(Patient).filter(Patient.owner_user_id == uid).all()
+    }
+    inv_map = {
+        i.id: i.invoice_number for i in db.query(Invoice).filter(Invoice.owner_user_id == uid).all()
+    }
 
     latest_out = [
         {
@@ -127,13 +142,11 @@ def get_dashboard_summary(
         for p in latest_payments
     ]
 
-    # Trend metrics computed dynamically against previous period if available
-    all_invoices = db.query(Invoice).filter(Invoice.status != "Cancelled").all()
-    received_ratio = int(round((payments_received / max(total_revenue, 1)) * 20)) if all_invoices else 0
-    requested_ratio = -int(round((payments_requested / max(total_revenue, 1)) * 18)) if payments_requested > 0 else 0
-    non_ins_ratio = -int(round(((payments_received - non_insurance_payments) / max(payments_received, 1)) * 20)) if payments_received > 0 else 0
+    # Real ratios computed solely from user's actual records (0 when empty)
+    received_ratio = int(round((payments_received / max(total_revenue, 1)) * 100)) if total_revenue > 0 else 0
+    requested_ratio = -int(round((payments_requested / max(total_revenue, 1)) * 100)) if payments_requested > 0 else 0
+    non_ins_ratio = int(round((non_insurance_payments / max(payments_received, 1)) * 100)) if payments_received > 0 else 0
 
-    # Revenue chart series grouped by date label
     buckets: dict[str, dict] = {}
     for inv in sorted(invoices, key=lambda x: x.send_date):
         lbl = inv.send_date.strftime("%b %d")
@@ -168,7 +181,7 @@ def list_patients(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(Patient)
+    q = db.query(Patient).filter(Patient.owner_user_id == current_user.id)
     if search and search.strip():
         s = f"%{search.strip()}%"
         q = q.filter(
@@ -189,11 +202,11 @@ def create_patient(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    code = generate_patient_code(db)
-    patient = Patient(patient_code=code, **payload.model_dump())
+    code = generate_patient_code(db, current_user.id)
+    patient = Patient(owner_user_id=current_user.id, patient_code=code, **payload.model_dump())
     db.add(patient)
     db.flush()
-    log_audit(db, current_user.username, "CREATE_PATIENT", "Patient", code, f"Added patient {patient.full_name}")
+    log_audit(db, current_user.email, "CREATE_PATIENT", "Patient", code, f"Added patient {patient.full_name}", owner_user_id=current_user.id)
     db.commit()
     db.refresh(patient)
     return patient
@@ -205,32 +218,32 @@ def get_patient_profile(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == patient_id, Patient.owner_user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")
 
     appointments = (
         db.query(Appointment)
-        .filter(Appointment.patient_id == patient_id)
+        .filter(Appointment.patient_id == patient_id, Appointment.owner_user_id == current_user.id)
         .order_by(Appointment.scheduled_at.desc())
         .all()
     )
     invoices = (
         db.query(Invoice)
         .options(joinedload(Invoice.items))
-        .filter(Invoice.patient_id == patient_id)
+        .filter(Invoice.patient_id == patient_id, Invoice.owner_user_id == current_user.id)
         .order_by(Invoice.send_date.desc())
         .all()
     )
     prescriptions = (
         db.query(Prescription)
-        .filter(Prescription.patient_id == patient_id)
+        .filter(Prescription.patient_id == patient_id, Prescription.owner_user_id == current_user.id)
         .order_by(Prescription.prescribed_at.desc())
         .all()
     )
     tests = (
         db.query(TestResult)
-        .filter(TestResult.patient_id == patient_id)
+        .filter(TestResult.patient_id == patient_id, TestResult.owner_user_id == current_user.id)
         .order_by(TestResult.tested_at.desc())
         .all()
     )
@@ -251,12 +264,12 @@ def update_patient(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == patient_id, Patient.owner_user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(patient, k, v)
-    log_audit(db, current_user.username, "UPDATE_PATIENT", "Patient", patient.patient_code, f"Updated patient {patient.full_name}")
+    log_audit(db, current_user.email, "UPDATE_PATIENT", "Patient", patient.patient_code, f"Updated patient {patient.full_name}", owner_user_id=current_user.id)
     db.commit()
     db.refresh(patient)
     return patient
@@ -268,12 +281,12 @@ def delete_patient(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == patient_id, Patient.owner_user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")
     name, code = patient.full_name, patient.patient_code
     db.delete(patient)
-    log_audit(db, current_user.username, "DELETE_PATIENT", "Patient", code, f"Deleted patient {name}")
+    log_audit(db, current_user.email, "DELETE_PATIENT", "Patient", code, f"Deleted patient {name}", owner_user_id=current_user.id)
     db.commit()
     return {"message": "Patient deleted"}
 
@@ -286,7 +299,7 @@ def list_appointments(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(Appointment).options(joinedload(Appointment.patient))
+    q = db.query(Appointment).options(joinedload(Appointment.patient)).filter(Appointment.owner_user_id == current_user.id)
     if status_filter and status_filter != "All":
         q = q.filter(Appointment.status == status_filter)
     if date_str:
@@ -323,14 +336,14 @@ def create_appointment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    patient = db.query(Patient).filter(Patient.id == payload.patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == payload.patient_id, Patient.owner_user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Selected patient not found.")
-    code = generate_appointment_code(db)
-    appt = Appointment(appointment_code=code, **payload.model_dump())
+    code = generate_appointment_code(db, current_user.id)
+    appt = Appointment(owner_user_id=current_user.id, appointment_code=code, **payload.model_dump())
     db.add(appt)
     db.flush()
-    log_audit(db, current_user.username, "CREATE_APPOINTMENT", "Appointment", code, f"Booked {patient.full_name} with {appt.doctor_name}")
+    log_audit(db, current_user.email, "CREATE_APPOINTMENT", "Appointment", code, f"Booked {patient.full_name} with {appt.doctor_name}", owner_user_id=current_user.id)
     db.commit()
     db.refresh(appt)
     return AppointmentOut(
@@ -358,15 +371,25 @@ def update_appointment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    appt = db.query(Appointment).options(joinedload(Appointment.patient)).filter(Appointment.id == appointment_id).first()
+    appt = (
+        db.query(Appointment)
+        .options(joinedload(Appointment.patient))
+        .filter(Appointment.id == appointment_id, Appointment.owner_user_id == current_user.id)
+        .first()
+    )
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found.")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    if "patient_id" in data:
+        p_check = db.query(Patient).filter(Patient.id == data["patient_id"], Patient.owner_user_id == current_user.id).first()
+        if not p_check:
+            raise HTTPException(status_code=404, detail="Selected patient not found.")
+    for k, v in data.items():
         setattr(appt, k, v)
-    log_audit(db, current_user.username, "UPDATE_APPOINTMENT", "Appointment", appt.appointment_code, f"Updated status/details ({appt.status})")
+    log_audit(db, current_user.email, "UPDATE_APPOINTMENT", "Appointment", appt.appointment_code, f"Updated status/details ({appt.status})", owner_user_id=current_user.id)
     db.commit()
     db.refresh(appt)
-    patient = db.query(Patient).filter(Patient.id == appt.patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == appt.patient_id, Patient.owner_user_id == current_user.id).first()
     return AppointmentOut(
         id=appt.id,
         appointment_code=appt.appointment_code,
@@ -391,11 +414,11 @@ def delete_appointment(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    appt = db.query(Appointment).filter(Appointment.id == appointment_id).first()
+    appt = db.query(Appointment).filter(Appointment.id == appointment_id, Appointment.owner_user_id == current_user.id).first()
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found.")
     code = appt.appointment_code
     db.delete(appt)
-    log_audit(db, current_user.username, "DELETE_APPOINTMENT", "Appointment", code, f"Deleted appointment {code}")
+    log_audit(db, current_user.email, "DELETE_APPOINTMENT", "Appointment", code, f"Deleted appointment {code}", owner_user_id=current_user.id)
     db.commit()
     return {"message": "Appointment deleted"}

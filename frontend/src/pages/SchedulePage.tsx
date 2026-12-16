@@ -63,7 +63,7 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
     setEditing(null);
     setForm({
       patient_id: patients[0]?.id || 0,
-      doctor_name: doctors[0]?.full_name || 'Dr. Olivia Bennett',
+      doctor_name: doctors[0]?.full_name || '',
       visit_type: 'Routine Check-Up',
       scheduled_date: new Date().toISOString().slice(0, 10),
       scheduled_time: '10:30',
@@ -319,18 +319,19 @@ export const SchedulePage: React.FC<SchedulePageProps> = ({
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Doctor *</label>
-              <select
+              <input
                 required
+                list="schedule-doctor-list"
                 value={form.doctor_name}
                 onChange={(e) => setForm({ ...form, doctor_name: e.target.value })}
+                placeholder="Attending physician name"
                 className="w-full rounded-2xl border border-clinic-border bg-white px-3.5 py-2 text-sm"
-              >
+              />
+              <datalist id="schedule-doctor-list">
                 {doctors.map((d) => (
-                  <option key={d.id} value={d.full_name}>
-                    {d.full_name} {d.specialty ? `(${d.specialty})` : ''}
-                  </option>
+                  <option key={d.id} value={d.full_name} />
                 ))}
-              </select>
+              </datalist>
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Visit Type</label>

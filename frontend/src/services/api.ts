@@ -1,5 +1,4 @@
-const TOKEN_KEY = 'intellymed_access_token';
-const USER_KEY = 'intellymed_user';
+import { User } from '../types';
 
 declare global {
   interface Window {
@@ -13,6 +12,8 @@ declare global {
 }
 
 let cachedBaseUrl: string | null = null;
+let inMemoryToken: string | null = null;
+let refreshPromise: Promise<User | null> | null = null;
 
 export async function getApiBase(): Promise<string> {
   if (cachedBaseUrl) return cachedBaseUrl;
@@ -32,46 +33,68 @@ export async function getApiBase(): Promise<string> {
 }
 
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return inMemoryToken;
 }
 
-export function setAuthSession(token: string, user: unknown): void {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(USER_KEY, JSON.stringify(user));
+export function setAuthSession(token: string): void {
+  inMemoryToken = token;
 }
 
 export function clearAuthSession(): void {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(USER_KEY);
+  inMemoryToken = null;
 }
 
-export function getStoredUser<T>(): T | null {
-  const raw = localStorage.getItem(USER_KEY);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
+export async function tryRefreshSession(): Promise<User | null> {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      const base = await getApiBase();
+      const res = await fetch(`${base}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+      if (!res.ok) {
+        clearAuthSession();
+        return null;
+      }
+      const data = (await res.json()) as { access_token: string; user: User };
+      setAuthSession(data.access_token);
+      return data.user;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, options: RequestInit = {}, allowRetry = true): Promise<T> {
   const base = await getApiBase();
-  const token = getToken();
   const headers = new Headers(options.headers || {});
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
   if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  headers.set('X-Requested-With', 'XMLHttpRequest');
 
   const res = await fetch(`${base}${path}`, {
     ...options,
     headers,
+    credentials: 'include',
   });
 
-  if (res.status === 401) {
+  if (res.status === 401 && allowRetry && !path.startsWith('/auth/')) {
+    const refreshedUser = await tryRefreshSession();
+    if (refreshedUser && inMemoryToken) {
+      return request<T>(path, options, false);
+    }
     clearAuthSession();
     window.dispatchEvent(new Event('intellymed-unauthorized'));
   }
@@ -94,11 +117,17 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export async function downloadFile(path: string, filename: string, method: 'GET' | 'POST' = 'GET'): Promise<void> {
   const base = await getApiBase();
-  const token = getToken();
-  const headers = new Headers();
-  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const headers = new Headers({ 'X-Requested-With': 'XMLHttpRequest' });
+  if (inMemoryToken) headers.set('Authorization', `Bearer ${inMemoryToken}`);
 
-  const res = await fetch(`${base}${path}`, { method, headers });
+  let res = await fetch(`${base}${path}`, { method, headers, credentials: 'include' });
+  if (res.status === 401) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed && inMemoryToken) {
+      headers.set('Authorization', `Bearer ${inMemoryToken}`);
+      res = await fetch(`${base}${path}`, { method, headers, credentials: 'include' });
+    }
+  }
   if (!res.ok) {
     throw new Error(`Failed to download file (${res.status})`);
   }
@@ -123,6 +152,11 @@ export const api = {
   put: <T>(path: string, body?: unknown) =>
     request<T>(path, {
       method: 'PUT',
+      body: body instanceof FormData ? body : JSON.stringify(body ?? {}),
+    }),
+  patch: <T>(path: string, body?: unknown) =>
+    request<T>(path, {
+      method: 'PATCH',
       body: body instanceof FormData ? body : JSON.stringify(body ?? {}),
     }),
   del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),

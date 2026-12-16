@@ -47,7 +47,7 @@ export const PrescriptionsPage: React.FC<PrescriptionsPageProps> = ({
 
   const openModal = () => {
     setPatientId(patients[0]?.id || 0);
-    setDoctorName(doctors[0]?.full_name || 'Dr. Olivia Bennett');
+    setDoctorName(doctors[0]?.full_name || '');
     setDiagnosis('');
     setNotes('');
     setMedicines([{ name: '', dosage: '500 mg', frequency: 'Twice daily', duration: '7 days', instructions: 'After meals' }]);
@@ -184,11 +184,19 @@ export const PrescriptionsPage: React.FC<PrescriptionsPageProps> = ({
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold">Prescribing Doctor *</label>
-              <select required value={doctorName} onChange={(e) => setDoctorName(e.target.value)} className="w-full rounded-2xl border border-clinic-border bg-white px-3.5 py-2 text-sm">
+              <input
+                required
+                list="rx-doctor-list"
+                value={doctorName}
+                onChange={(e) => setDoctorName(e.target.value)}
+                placeholder="Prescribing physician name"
+                className="w-full rounded-2xl border border-clinic-border bg-white px-3.5 py-2 text-sm"
+              />
+              <datalist id="rx-doctor-list">
                 {doctors.map((d) => (
-                  <option key={d.id} value={d.full_name}>{d.full_name}</option>
+                  <option key={d.id} value={d.full_name} />
                 ))}
-              </select>
+              </datalist>
             </div>
           </div>
 

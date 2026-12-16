@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'doctor' | 'receptionist';
+export type UserRole = 'admin' | 'user';
 
 export type ModuleKey =
   | 'dashboard'
@@ -12,19 +12,42 @@ export type ModuleKey =
   | 'billing'
   | 'payments'
   | 'documents'
-  | 'settings';
+  | 'settings'
+  | 'admin';
 
 export type SearchScope = 'patients' | 'education' | 'prescriptions' | 'test-results';
 
 export interface User {
   id: number;
-  username: string;
+  uid: string;
   full_name: string;
   email: string;
   role: UserRole;
   specialty?: string | null;
   phone?: string | null;
+  email_verified: boolean;
+  account_status: 'pending' | 'active' | 'suspended';
+  subscription_status: string;
   is_active: boolean;
+  last_login_at?: string | null;
+  created_at: string;
+}
+
+export interface AdminStats {
+  total_users: number;
+  verified_users: number;
+  unverified_users: number;
+  active_users: number;
+  suspended_users: number;
+}
+
+export interface SecurityEvent {
+  id: number;
+  user_id?: number | null;
+  email?: string | null;
+  event_type: string;
+  ip_address?: string | null;
+  details: string;
   created_at: string;
 }
 

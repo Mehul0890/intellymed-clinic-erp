@@ -1,39 +1,13 @@
 # IntellyMed — Clinic Billing & Management ERP
 
-A commercial-grade desktop and responsive web Clinic Billing & Management ERP built with **React + TypeScript + Tailwind CSS + Recharts**, **Python + FastAPI + SQLAlchemy + SQLite** (PostgreSQL-ready), and **Electron** with Windows NSIS `.exe` installer support.
+A commercial-grade desktop and responsive web Clinic Billing & Management ERP built with **React + TypeScript + Tailwind CSS + Recharts**, **Python + FastAPI + SQLAlchemy + PostgreSQL/SQLite**, and **Electron** with Windows NSIS `.exe` installer support.
 
-## Architecture & Folder Structure
+## Architecture & Security
 
-```text
-c:\Softwear Project\
-├── frontend/                     # React + TypeScript + Vite + Tailwind CSS
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── ui/DesignSystem.tsx           # Pastel KPI cards, badges, modals, pagination, toasts
-│   │   │   ├── layout/Sidebar.tsx            # Dark black rounded sidebar & mobile drawer
-│   │   │   ├── layout/Topbar.tsx             # Pill search bar with scope pills & notifications
-│   │   │   ├── layout/AppShell.tsx           # Responsive frame layout
-│   │   │   └── billing/
-│   │   │       ├── CircularSummaryChart.tsx  # 3-segment rounded donut ring
-│   │   │       ├── BillingDashboardView.tsx  # Reference billing workspace
-│   │   │       └── InvoiceModals.tsx         # Builder, Print/PDF Preview, Payment modals
-│   │   ├── pages/                            # All 12 functional ERP modules
-│   │   ├── services/api.ts                   # Typed API client + Electron IPC integration
-│   │   └── types/index.ts                    # Domain models
-├── backend/                      # Python FastAPI + SQLAlchemy + SQLite/PostgreSQL
-│   ├── app/
-│   │   ├── core/                             # Config, SQLAlchemy engine, PBKDF2 + JWT security
-│   │   ├── models/models.py                  # 13 relational tables
-│   │   ├── schemas/schemas.py                # Pydantic validation schemas
-│   │   ├── routers/                          # Auth, Core, Billing, Clinical & Settings APIs
-│   │   └── services/                         # Billing math, PDF/Excel export, DB seeding
-│   └── tests/test_erp_api.py                 # End-to-end automated QA suite
-├── electron/                     # Secure Electron shell (contextIsolation, sandbox, preload)
-│   ├── main.js
-│   ├── preload.js
-│   └── assets/                               # App icon (.svg, .png, .ico)
-└── docs/                         # Setup Guide, User Guide, QA Testing Checklist
-```
+- **Email OTP Registration & Password Reset**: 6-digit HMAC-hashed OTPs with 5-minute expiry, 60-second resend cooldown, attempt limits, and single-use enforcement via Resend API or Custom SMTP.
+- **Session Security**: PBKDF2-SHA256 salted password hashing, short-lived JWT access tokens in memory, HttpOnly/SameSite/Secure refresh cookies with rotation, and `token_version` revocation.
+- **Private User Data Isolation**: Every clinical and billing record is isolated by `owner_user_id` (plus PostgreSQL Row-Level Security policies when running on PostgreSQL). New accounts start with a clean, empty analytics dashboard.
+- **Protected Admin Panel**: Server-enforced `admin` role console for user management, verification stats, account activation/suspension, security audit events, and CSV export. Admin accounts are provisioned strictly via environment variables or `backend/scripts/create_admin.py`.
 
 ## Quick Start
 
@@ -42,18 +16,18 @@ c:\Softwear Project\
    cd "c:\Softwear Project\backend"
    .\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
    ```
-2. **Frontend (Web)**:
+2. **Provision Admin (Controlled CLI)**:
+   ```powershell
+   cd "c:\Softwear Project\backend"
+   .\.venv\Scripts\python.exe scripts\create_admin.py --email admin@yourdomain.com --name "Clinic Admin"
+   ```
+3. **Frontend (Web)**:
    ```powershell
    cd "c:\Softwear Project\frontend"
    npm run dev
    ```
-3. **Desktop App (Electron)**:
+4. **Desktop App (Electron)**:
    ```powershell
    cd "c:\Softwear Project\electron"
    npm start
    ```
-
-## Default Demo Credentials
-- **Admin**: `admin` / `admin123`
-- **Doctor**: `dr.olivia` / `doctor123`
-- **Receptionist**: `reception` / `staff123`

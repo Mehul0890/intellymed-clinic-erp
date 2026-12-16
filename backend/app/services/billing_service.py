@@ -1,7 +1,16 @@
 import random
-from typing import Iterable, Tuple
+from typing import Iterable, Optional, Tuple
 from sqlalchemy.orm import Session
-from app.models.models import AuditLog, Invoice, InvoiceItem, Patient, Appointment, Payment, Prescription, TestResult
+from app.models.models import (
+    Appointment,
+    AuditLog,
+    Invoice,
+    Patient,
+    Payment,
+    Prescription,
+    SecurityEvent,
+    TestResult,
+)
 
 
 def log_audit(
@@ -9,10 +18,12 @@ def log_audit(
     username: str,
     action: str,
     entity_type: str,
-    entity_id: str | None,
+    entity_id: Optional[str],
     details: str,
+    owner_user_id: Optional[int] = None,
 ) -> None:
     entry = AuditLog(
+        owner_user_id=owner_user_id,
         username=username,
         action=action,
         entity_type=entity_type,
@@ -22,56 +33,75 @@ def log_audit(
     db.add(entry)
 
 
-def generate_patient_code(db: Session) -> str:
-    last = db.query(Patient).order_by(Patient.id.desc()).first()
-    next_num = (last.id + 1001) if last else 1001
+def log_security_event(
+    db: Session,
+    event_type: str,
+    details: str,
+    user_id: Optional[int] = None,
+    email: Optional[str] = None,
+    ip_address: Optional[str] = None,
+) -> None:
+    db.add(
+        SecurityEvent(
+            user_id=user_id,
+            email=email,
+            event_type=event_type,
+            ip_address=ip_address,
+            details=details,
+        )
+    )
+
+
+def generate_patient_code(db: Session, owner_user_id: int) -> str:
+    count = db.query(Patient).filter(Patient.owner_user_id == owner_user_id).count()
+    next_num = count + 1001
     code = f"PAT-{next_num}"
-    while db.query(Patient).filter(Patient.patient_code == code).first():
+    while db.query(Patient).filter(Patient.owner_user_id == owner_user_id, Patient.patient_code == code).first():
         next_num += 1
         code = f"PAT-{next_num}"
     return code
 
 
-def generate_appointment_code(db: Session) -> str:
-    last = db.query(Appointment).order_by(Appointment.id.desc()).first()
-    next_num = (last.id + 11) if last else 11
-    code = f"12{chr(65 + (next_num % 26))}{chr(65 + ((next_num * 3) % 26))}"
-    while db.query(Appointment).filter(Appointment.appointment_code == code).first():
+def generate_appointment_code(db: Session, owner_user_id: int) -> str:
+    count = db.query(Appointment).filter(Appointment.owner_user_id == owner_user_id).count()
+    next_num = count + 11
+    code = f"APT-{next_num}"
+    while db.query(Appointment).filter(Appointment.owner_user_id == owner_user_id, Appointment.appointment_code == code).first():
         code = f"APT-{random.randint(1000, 9999)}"
     return code
 
 
-def generate_invoice_number(db: Session, prefix: str = "#") -> str:
-    base = 3586900 + (db.query(Invoice).count() + 1)
+def generate_invoice_number(db: Session, owner_user_id: int, prefix: str = "#") -> str:
+    base = 100001 + db.query(Invoice).filter(Invoice.owner_user_id == owner_user_id).count()
     num = f"{prefix}{base}"
-    while db.query(Invoice).filter(Invoice.invoice_number == num).first():
+    while db.query(Invoice).filter(Invoice.owner_user_id == owner_user_id, Invoice.invoice_number == num).first():
         base += 1
         num = f"{prefix}{base}"
     return num
 
 
-def generate_receipt_number(db: Session) -> str:
-    base = 700100 + (db.query(Payment).count() + 1)
+def generate_receipt_number(db: Session, owner_user_id: int) -> str:
+    base = 700101 + db.query(Payment).filter(Payment.owner_user_id == owner_user_id).count()
     num = f"RCP-{base}"
-    while db.query(Payment).filter(Payment.receipt_number == num).first():
+    while db.query(Payment).filter(Payment.owner_user_id == owner_user_id, Payment.receipt_number == num).first():
         base += 1
         num = f"RCP-{base}"
     return num
 
 
-def generate_rx_number(db: Session) -> str:
-    base = 4001 + (db.query(Prescription).count() + 1)
+def generate_rx_number(db: Session, owner_user_id: int) -> str:
+    base = 4001 + db.query(Prescription).filter(Prescription.owner_user_id == owner_user_id).count()
     num = f"RX-{base}"
-    while db.query(Prescription).filter(Prescription.rx_number == num).first():
+    while db.query(Prescription).filter(Prescription.owner_user_id == owner_user_id, Prescription.rx_number == num).first():
         base += 1
         num = f"RX-{base}"
     return num
 
 
-def generate_test_code(db: Session) -> str:
-    base = 9001 + (db.query(TestResult).count() + 1)
+def generate_test_code(db: Session, owner_user_id: int) -> str:
+    base = 9001 + db.query(TestResult).filter(TestResult.owner_user_id == owner_user_id).count()
     num = f"LAB-{base}"
-    while db.query(TestResult).filter(TestResult.test_code == num).first():
+    while db.query(TestResult).filter(TestResult.owner_user_id == owner_user_id, TestResult.test_code == num).first():
         base += 1
         num = f"LAB-{base}"
     return num
@@ -83,7 +113,6 @@ def compute_invoice_totals(
     tax_percent: float,
     paid_amount: float = 0.0,
 ) -> Tuple[float, float, float, float, float, list]:
-    """Compute authoritative invoice totals from line items."""
     subtotal = 0.0
     computed_items = []
     for item in items:
@@ -110,7 +139,6 @@ def compute_invoice_totals(
 
 
 def refresh_invoice_payment_state(invoice: Invoice) -> None:
-    """Recalculate paid_amount, balance_due, and status from payment rows."""
     net_paid = 0.0
     for p in invoice.payments:
         if p.is_refund:

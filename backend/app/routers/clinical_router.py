@@ -15,7 +15,6 @@ from app.core.database import engine, get_db
 from app.core.security import get_current_user, require_roles
 from app.models.models import (
     ClinicDocument,
-    ClinicSettings,
     CommunicationLog,
     EducationArticle,
     Patient,
@@ -38,6 +37,7 @@ from app.schemas.schemas import (
 )
 from app.services.billing_service import generate_rx_number, generate_test_code, log_audit
 from app.services.pdf_excel_service import build_prescription_pdf
+from app.services.seed_service import ensure_user_clinic_settings
 
 router = APIRouter(tags=["Clinical, Docs & Settings"])
 
@@ -57,7 +57,7 @@ def _save_safe_upload(file: UploadFile, subfolder: str) -> tuple[str, str, int]:
     safe_name = f"{uuid.uuid4().hex}{ext}"
     dest = target_dir / safe_name
     dest.write_bytes(raw)
-    return file.filename or safe_name, str(dest), len(raw)
+    return Path(file.filename or safe_name).name, str(dest), len(raw)
 
 
 # --- PRESCRIPTIONS ---
@@ -68,7 +68,11 @@ def list_prescriptions(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(Prescription).options(joinedload(Prescription.patient))
+    q = (
+        db.query(Prescription)
+        .options(joinedload(Prescription.patient))
+        .filter(Prescription.owner_user_id == current_user.id)
+    )
     if patient_id:
         q = q.filter(Prescription.patient_id == patient_id)
     rows = q.order_by(Prescription.prescribed_at.desc()).all()
@@ -102,11 +106,12 @@ def create_prescription(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    patient = db.query(Patient).filter(Patient.id == payload.patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == payload.patient_id, Patient.owner_user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")
-    rx_num = generate_rx_number(db)
+    rx_num = generate_rx_number(db, current_user.id)
     rx = Prescription(
+        owner_user_id=current_user.id,
         rx_number=rx_num,
         patient_id=payload.patient_id,
         doctor_name=payload.doctor_name,
@@ -116,7 +121,7 @@ def create_prescription(
     )
     db.add(rx)
     db.flush()
-    log_audit(db, current_user.username, "CREATE_PRESCRIPTION", "Prescription", rx_num, f"Issued {rx_num} for {patient.full_name}")
+    log_audit(db, current_user.email, "CREATE_PRESCRIPTION", "Prescription", rx_num, f"Issued {rx_num} for {patient.full_name}", owner_user_id=current_user.id)
     db.commit()
     db.refresh(rx)
     return PrescriptionOut(
@@ -139,12 +144,12 @@ def delete_prescription(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    rx = db.query(Prescription).filter(Prescription.id == rx_id).first()
+    rx = db.query(Prescription).filter(Prescription.id == rx_id, Prescription.owner_user_id == current_user.id).first()
     if not rx:
         raise HTTPException(status_code=404, detail="Prescription not found.")
     num = rx.rx_number
     db.delete(rx)
-    log_audit(db, current_user.username, "DELETE_PRESCRIPTION", "Prescription", num, f"Deleted prescription {num}")
+    log_audit(db, current_user.email, "DELETE_PRESCRIPTION", "Prescription", num, f"Deleted prescription {num}", owner_user_id=current_user.id)
     db.commit()
     return {"message": "Prescription deleted"}
 
@@ -155,10 +160,15 @@ def export_prescription_pdf(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    rx = db.query(Prescription).options(joinedload(Prescription.patient)).filter(Prescription.id == rx_id).first()
+    rx = (
+        db.query(Prescription)
+        .options(joinedload(Prescription.patient))
+        .filter(Prescription.id == rx_id, Prescription.owner_user_id == current_user.id)
+        .first()
+    )
     if not rx:
         raise HTTPException(status_code=404, detail="Prescription not found.")
-    clinic = db.query(ClinicSettings).first() or ClinicSettings()
+    clinic = ensure_user_clinic_settings(db, current_user)
     pdf_bytes = build_prescription_pdf(rx, rx.patient, clinic)
     return Response(
         content=pdf_bytes,
@@ -175,7 +185,11 @@ def list_test_results(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(TestResult).options(joinedload(TestResult.patient))
+    q = (
+        db.query(TestResult)
+        .options(joinedload(TestResult.patient))
+        .filter(TestResult.owner_user_id == current_user.id)
+    )
     if patient_id:
         q = q.filter(TestResult.patient_id == patient_id)
     rows = q.order_by(TestResult.tested_at.desc()).all()
@@ -216,16 +230,17 @@ def create_test_result(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == patient_id, Patient.owner_user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")
 
     orig_name, saved_path = None, None
     if file and file.filename:
-        orig_name, saved_path, _ = _save_safe_upload(file, "tests")
+        orig_name, saved_path, _ = _save_safe_upload(file, f"user_{current_user.id}/tests")
 
-    code = generate_test_code(db)
+    code = generate_test_code(db, current_user.id)
     tr = TestResult(
+        owner_user_id=current_user.id,
         test_code=code,
         patient_id=patient_id,
         test_name=test_name,
@@ -237,7 +252,7 @@ def create_test_result(
     )
     db.add(tr)
     db.flush()
-    log_audit(db, current_user.username, "CREATE_TEST_RESULT", "TestResult", code, f"Uploaded lab result {test_name} for {patient.full_name}")
+    log_audit(db, current_user.email, "CREATE_TEST_RESULT", "TestResult", code, f"Uploaded lab result {test_name} for {patient.full_name}", owner_user_id=current_user.id)
     db.commit()
     db.refresh(tr)
     return TestResultOut(
@@ -262,7 +277,7 @@ def download_test_result(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tr = db.query(TestResult).filter(TestResult.id == test_id).first()
+    tr = db.query(TestResult).filter(TestResult.id == test_id, TestResult.owner_user_id == current_user.id).first()
     if not tr or not tr.file_path or not os.path.exists(tr.file_path):
         raise HTTPException(status_code=404, detail="Report file not found.")
     return FileResponse(path=tr.file_path, filename=tr.file_name or Path(tr.file_path).name)
@@ -274,14 +289,14 @@ def delete_test_result(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    tr = db.query(TestResult).filter(TestResult.id == test_id).first()
+    tr = db.query(TestResult).filter(TestResult.id == test_id, TestResult.owner_user_id == current_user.id).first()
     if not tr:
         raise HTTPException(status_code=404, detail="Test result not found.")
     if tr.file_path and os.path.exists(tr.file_path):
         os.remove(tr.file_path)
     code = tr.test_code
     db.delete(tr)
-    log_audit(db, current_user.username, "DELETE_TEST_RESULT", "TestResult", code, f"Deleted test result {code}")
+    log_audit(db, current_user.email, "DELETE_TEST_RESULT", "TestResult", code, f"Deleted test result {code}", owner_user_id=current_user.id)
     db.commit()
     return {"message": "Test result deleted"}
 
@@ -294,7 +309,7 @@ def list_education(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(EducationArticle)
+    q = db.query(EducationArticle).filter(EducationArticle.owner_user_id == current_user.id)
     if category and category != "All":
         q = q.filter(EducationArticle.category == category)
     rows = q.order_by(EducationArticle.created_at.desc()).all()
@@ -311,6 +326,7 @@ def create_education(
     current_user: User = Depends(get_current_user),
 ):
     art = EducationArticle(
+        owner_user_id=current_user.id,
         title=payload.title.strip(),
         category=payload.category.strip(),
         summary=payload.summary.strip(),
@@ -330,7 +346,7 @@ def update_education(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    art = db.query(EducationArticle).filter(EducationArticle.id == article_id).first()
+    art = db.query(EducationArticle).filter(EducationArticle.id == article_id, EducationArticle.owner_user_id == current_user.id).first()
     if not art:
         raise HTTPException(status_code=404, detail="Article not found.")
     for k, v in payload.model_dump(exclude_unset=True).items():
@@ -346,7 +362,7 @@ def delete_education(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    art = db.query(EducationArticle).filter(EducationArticle.id == article_id).first()
+    art = db.query(EducationArticle).filter(EducationArticle.id == article_id, EducationArticle.owner_user_id == current_user.id).first()
     if not art:
         raise HTTPException(status_code=404, detail="Article not found.")
     db.delete(art)
@@ -361,7 +377,11 @@ def list_communications(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(CommunicationLog).options(joinedload(CommunicationLog.patient))
+    q = (
+        db.query(CommunicationLog)
+        .options(joinedload(CommunicationLog.patient))
+        .filter(CommunicationLog.owner_user_id == current_user.id)
+    )
     if patient_id:
         q = q.filter(CommunicationLog.patient_id == patient_id)
     rows = q.order_by(CommunicationLog.logged_at.desc()).all()
@@ -388,10 +408,11 @@ def create_communication(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    patient = db.query(Patient).filter(Patient.id == payload.patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == payload.patient_id, Patient.owner_user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")
     log = CommunicationLog(
+        owner_user_id=current_user.id,
         patient_id=payload.patient_id,
         channel=payload.channel,
         direction=payload.direction,
@@ -422,7 +443,7 @@ def delete_communication(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    row = db.query(CommunicationLog).filter(CommunicationLog.id == log_id).first()
+    row = db.query(CommunicationLog).filter(CommunicationLog.id == log_id, CommunicationLog.owner_user_id == current_user.id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Log entry not found.")
     db.delete(row)
@@ -438,11 +459,12 @@ def list_documents(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(ClinicDocument)
+    uid = current_user.id
+    q = db.query(ClinicDocument).filter(ClinicDocument.owner_user_id == uid)
     if folder and folder != "All":
         q = q.filter(ClinicDocument.folder == folder)
     rows = q.order_by(ClinicDocument.uploaded_at.desc()).all()
-    p_map = {p.id: p.full_name for p in db.query(Patient).all()}
+    p_map = {p.id: p.full_name for p in db.query(Patient).filter(Patient.owner_user_id == uid).all()}
     out = []
     for r in rows:
         if search and search.strip():
@@ -476,8 +498,14 @@ def upload_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    orig_name, saved_path, size = _save_safe_upload(file, "documents")
+    if patient_id:
+        p = db.query(Patient).filter(Patient.id == patient_id, Patient.owner_user_id == current_user.id).first()
+        if not p:
+            raise HTTPException(status_code=404, detail="Linked patient not found.")
+
+    orig_name, saved_path, size = _save_safe_upload(file, f"user_{current_user.id}/documents")
     doc = ClinicDocument(
+        owner_user_id=current_user.id,
         title=title.strip(),
         folder=folder.strip(),
         patient_id=patient_id,
@@ -489,7 +517,7 @@ def upload_document(
     )
     db.add(doc)
     db.flush()
-    log_audit(db, current_user.username, "UPLOAD_DOCUMENT", "Document", str(doc.id), f"Uploaded {orig_name} to {folder}")
+    log_audit(db, current_user.email, "UPLOAD_DOCUMENT", "Document", str(doc.id), f"Uploaded {orig_name} to {folder}", owner_user_id=current_user.id)
     db.commit()
     db.refresh(doc)
     return DocumentOut(
@@ -513,7 +541,7 @@ def download_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    doc = db.query(ClinicDocument).filter(ClinicDocument.id == doc_id).first()
+    doc = db.query(ClinicDocument).filter(ClinicDocument.id == doc_id, ClinicDocument.owner_user_id == current_user.id).first()
     if not doc or not os.path.exists(doc.file_path):
         raise HTTPException(status_code=404, detail="Document file not found.")
     return FileResponse(path=doc.file_path, filename=doc.file_name)
@@ -525,14 +553,14 @@ def delete_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    doc = db.query(ClinicDocument).filter(ClinicDocument.id == doc_id).first()
+    doc = db.query(ClinicDocument).filter(ClinicDocument.id == doc_id, ClinicDocument.owner_user_id == current_user.id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
     if doc.file_path and os.path.exists(doc.file_path):
         os.remove(doc.file_path)
     title = doc.title
     db.delete(doc)
-    log_audit(db, current_user.username, "DELETE_DOCUMENT", "Document", str(doc_id), f"Deleted document {title}")
+    log_audit(db, current_user.email, "DELETE_DOCUMENT", "Document", str(doc_id), f"Deleted document {title}", owner_user_id=current_user.id)
     db.commit()
     return {"message": "Document deleted"}
 
@@ -540,12 +568,9 @@ def delete_document(
 # --- SETTINGS & BACKUP/RESTORE ---
 @router.get("/settings", response_model=SettingsOut)
 def get_settings(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    s = db.query(ClinicSettings).first()
-    if not s:
-        s = ClinicSettings()
-        db.add(s)
-        db.commit()
-        db.refresh(s)
+    s = ensure_user_clinic_settings(db, current_user)
+    db.commit()
+    db.refresh(s)
     return s
 
 
@@ -553,15 +578,12 @@ def get_settings(db: Session = Depends(get_db), current_user: User = Depends(get
 def update_settings(
     payload: SettingsUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    current_user: User = Depends(get_current_user),
 ):
-    s = db.query(ClinicSettings).first()
-    if not s:
-        s = ClinicSettings()
-        db.add(s)
+    s = ensure_user_clinic_settings(db, current_user)
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(s, k, v)
-    log_audit(db, current_user.username, "UPDATE_SETTINGS", "Settings", "1", "Updated clinic configuration")
+    log_audit(db, current_user.email, "UPDATE_SETTINGS", "Settings", str(s.id), "Updated personal clinic configuration", owner_user_id=current_user.id)
     db.commit()
     db.refresh(s)
     return s
@@ -573,7 +595,7 @@ def create_database_backup(
     current_user: User = Depends(require_roles("admin")),
 ):
     if not settings.DATABASE_URL.startswith("sqlite:///"):
-        raise HTTPException(status_code=400, detail="File backup is only supported for local SQLite databases.")
+        raise HTTPException(status_code=400, detail="File backup is only available for local SQLite deployments. Use PostgreSQL snapshots in cloud production.")
     db_path = Path(settings.DATABASE_URL.replace("sqlite:///", ""))
     if not db_path.exists():
         raise HTTPException(status_code=404, detail="Database file not found.")
@@ -581,7 +603,7 @@ def create_database_backup(
     backup_name = f"clinic_erp_backup_{stamp}.db"
     backup_path = settings.BACKUP_DIR / backup_name
     shutil.copy2(db_path, backup_path)
-    log_audit(db, current_user.username, "BACKUP_DATABASE", "Database", backup_name, f"Created backup {backup_name}")
+    log_audit(db, current_user.email, "BACKUP_DATABASE", "Database", backup_name, f"Created backup {backup_name}", owner_user_id=current_user.id)
     db.commit()
     return FileResponse(path=str(backup_path), filename=backup_name, media_type="application/octet-stream")
 
@@ -593,7 +615,7 @@ def restore_database_backup(
     current_user: User = Depends(require_roles("admin")),
 ):
     if not settings.DATABASE_URL.startswith("sqlite:///"):
-        raise HTTPException(status_code=400, detail="File restore is only supported for local SQLite databases.")
+        raise HTTPException(status_code=400, detail="File restore is only available for local SQLite deployments.")
     raw = file.file.read()
     if not raw.startswith(b"SQLite format 3\x00"):
         raise HTTPException(status_code=400, detail="Invalid SQLite backup file.")

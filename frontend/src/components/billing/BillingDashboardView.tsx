@@ -151,7 +151,7 @@ export const BillingDashboardView: React.FC<BillingDashboardViewProps> = ({
             title="Payments received"
             amount={formatCurrency(received, currencySymbol)}
             subtitle="Total receipts value"
-            trendPercent={summary?.received_trend ?? 13}
+            trendPercent={summary?.received_trend ?? 0}
           />
 
           <KpiCard
@@ -160,7 +160,7 @@ export const BillingDashboardView: React.FC<BillingDashboardViewProps> = ({
             title="Payments requested"
             amount={formatCurrency(requested, currencySymbol)}
             subtitle="Total waiting payments value"
-            trendPercent={summary?.requested_trend ?? -6}
+            trendPercent={summary?.requested_trend ?? 0}
           />
 
           <KpiCard
@@ -169,7 +169,7 @@ export const BillingDashboardView: React.FC<BillingDashboardViewProps> = ({
             title="Non insurance payments"
             amount={formatCurrency(nonInsurance, currencySymbol)}
             subtitle="Total direct patient & self-pay"
-            trendPercent={summary?.non_insurance_trend ?? -17}
+            trendPercent={summary?.non_insurance_trend ?? 0}
           />
         </div>
 

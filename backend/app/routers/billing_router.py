@@ -33,6 +33,7 @@ from app.services.pdf_excel_service import (
     build_financial_report_pdf,
     build_invoice_pdf,
 )
+from app.services.seed_service import ensure_user_clinic_settings
 
 router = APIRouter(tags=["Billing, Invoices, Payments & Reports"])
 
@@ -72,7 +73,11 @@ def list_invoices(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(Invoice).options(joinedload(Invoice.patient), joinedload(Invoice.items))
+    q = (
+        db.query(Invoice)
+        .options(joinedload(Invoice.patient), joinedload(Invoice.items))
+        .filter(Invoice.owner_user_id == current_user.id)
+    )
     if billing_type and billing_type != "All":
         q = q.filter(Invoice.billing_type == billing_type)
     if status_filter and status_filter != "All":
@@ -92,7 +97,7 @@ def get_invoice(
     inv = (
         db.query(Invoice)
         .options(joinedload(Invoice.patient), joinedload(Invoice.items))
-        .filter(Invoice.id == invoice_id)
+        .filter(Invoice.id == invoice_id, Invoice.owner_user_id == current_user.id)
         .first()
     )
     if not inv:
@@ -106,13 +111,13 @@ def create_invoice(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    patient = db.query(Patient).filter(Patient.id == payload.patient_id).first()
+    patient = db.query(Patient).filter(Patient.id == payload.patient_id, Patient.owner_user_id == current_user.id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found.")
 
-    clinic = db.query(ClinicSettings).first()
+    clinic = ensure_user_clinic_settings(db, current_user)
     prefix = clinic.invoice_prefix if clinic else "#"
-    inv_num = generate_invoice_number(db, prefix=prefix)
+    inv_num = generate_invoice_number(db, current_user.id, prefix=prefix)
 
     items_raw = [i.model_dump() for i in payload.items]
     sub, disc, tax, grand, bal, comp_items = compute_invoice_totals(
@@ -121,6 +126,7 @@ def create_invoice(
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     inv = Invoice(
+        owner_user_id=current_user.id,
         invoice_number=inv_num,
         patient_id=payload.patient_id,
         appointment_id=payload.appointment_id,
@@ -146,17 +152,20 @@ def create_invoice(
         db.add(InvoiceItem(invoice_id=inv.id, **ci))
 
     if payload.appointment_id:
-        appt = db.query(Appointment).filter(Appointment.id == payload.appointment_id).first()
+        appt = (
+            db.query(Appointment)
+            .filter(Appointment.id == payload.appointment_id, Appointment.owner_user_id == current_user.id)
+            .first()
+        )
         if appt:
             appt.billed = True
 
-    log_audit(db, current_user.username, "CREATE_INVOICE", "Invoice", inv_num, f"Created invoice {inv_num} for {patient.full_name} (${grand:.2f})")
+    log_audit(db, current_user.email, "CREATE_INVOICE", "Invoice", inv_num, f"Created invoice {inv_num} for {patient.full_name} ({grand:.2f})", owner_user_id=current_user.id)
     db.commit()
-    db.refresh(inv)
     inv = (
         db.query(Invoice)
         .options(joinedload(Invoice.patient), joinedload(Invoice.items))
-        .filter(Invoice.id == inv.id)
+        .filter(Invoice.id == inv.id, Invoice.owner_user_id == current_user.id)
         .first()
     )
     return _serialize_invoice(inv)
@@ -172,7 +181,7 @@ def update_invoice(
     inv = (
         db.query(Invoice)
         .options(joinedload(Invoice.patient), joinedload(Invoice.items), joinedload(Invoice.payments))
-        .filter(Invoice.id == invoice_id)
+        .filter(Invoice.id == invoice_id, Invoice.owner_user_id == current_user.id)
         .first()
     )
     if not inv:
@@ -228,12 +237,12 @@ def update_invoice(
     db.refresh(inv)
     refresh_invoice_payment_state(inv)
 
-    log_audit(db, current_user.username, "UPDATE_INVOICE", "Invoice", inv.invoice_number, f"Updated invoice {inv.invoice_number} (Total: {grand:.2f})")
+    log_audit(db, current_user.email, "UPDATE_INVOICE", "Invoice", inv.invoice_number, f"Updated invoice {inv.invoice_number} (Total: {grand:.2f})", owner_user_id=current_user.id)
     db.commit()
     inv = (
         db.query(Invoice)
         .options(joinedload(Invoice.patient), joinedload(Invoice.items))
-        .filter(Invoice.id == inv.id)
+        .filter(Invoice.id == inv.id, Invoice.owner_user_id == current_user.id)
         .first()
     )
     return _serialize_invoice(inv)
@@ -245,12 +254,12 @@ def delete_invoice(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    inv = db.query(Invoice).filter(Invoice.id == invoice_id).first()
+    inv = db.query(Invoice).filter(Invoice.id == invoice_id, Invoice.owner_user_id == current_user.id).first()
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found.")
     num = inv.invoice_number
     db.delete(inv)
-    log_audit(db, current_user.username, "DELETE_INVOICE", "Invoice", num, f"Deleted invoice {num}")
+    log_audit(db, current_user.email, "DELETE_INVOICE", "Invoice", num, f"Deleted invoice {num}", owner_user_id=current_user.id)
     db.commit()
     return {"message": "Invoice deleted"}
 
@@ -264,12 +273,12 @@ def export_invoice_pdf(
     inv = (
         db.query(Invoice)
         .options(joinedload(Invoice.patient), joinedload(Invoice.items))
-        .filter(Invoice.id == invoice_id)
+        .filter(Invoice.id == invoice_id, Invoice.owner_user_id == current_user.id)
         .first()
     )
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found.")
-    clinic = db.query(ClinicSettings).first() or ClinicSettings()
+    clinic = ensure_user_clinic_settings(db, current_user)
     pdf_bytes = build_invoice_pdf(inv, inv.patient, clinic)
     safe_name = inv.invoice_number.replace("#", "INV-")
     return Response(
@@ -286,12 +295,13 @@ def list_payments(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    q = db.query(Payment)
+    uid = current_user.id
+    q = db.query(Payment).filter(Payment.owner_user_id == uid)
     if method and method != "All":
         q = q.filter(Payment.method == method)
     rows = q.order_by(Payment.paid_at.desc()).all()
-    p_map = {p.id: p.full_name for p in db.query(Patient).all()}
-    i_map = {i.id: i.invoice_number for i in db.query(Invoice).all()}
+    p_map = {p.id: p.full_name for p in db.query(Patient).filter(Patient.owner_user_id == uid).all()}
+    i_map = {i.id: i.invoice_number for i in db.query(Invoice).filter(Invoice.owner_user_id == uid).all()}
     return [
         PaymentOut(
             id=r.id,
@@ -320,7 +330,7 @@ def record_payment(
     inv = (
         db.query(Invoice)
         .options(joinedload(Invoice.payments), joinedload(Invoice.patient))
-        .filter(Invoice.id == payload.invoice_id)
+        .filter(Invoice.id == payload.invoice_id, Invoice.owner_user_id == current_user.id)
         .first()
     )
     if not inv:
@@ -343,11 +353,11 @@ def record_payment(
                 detail=f"Refund amount ({payload.amount:.2f}) exceeds total paid ({inv.paid_amount:.2f}).",
             )
 
-    # Duplicate payment protection within 20 seconds for exact same invoice/amount/method/refund
     recent_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=20)
     dup = (
         db.query(Payment)
         .filter(
+            Payment.owner_user_id == current_user.id,
             Payment.invoice_id == inv.id,
             Payment.amount == payload.amount,
             Payment.method == payload.method,
@@ -362,8 +372,9 @@ def record_payment(
             detail="Duplicate payment detected within 20 seconds. Please check payment history.",
         )
 
-    rcp = generate_receipt_number(db)
+    rcp = generate_receipt_number(db, current_user.id)
     payment = Payment(
+        owner_user_id=current_user.id,
         receipt_number=rcp,
         invoice_id=inv.id,
         patient_id=inv.patient_id,
@@ -381,11 +392,12 @@ def record_payment(
     action_name = "RECORD_REFUND" if payload.is_refund else "RECORD_PAYMENT"
     log_audit(
         db,
-        current_user.username,
+        current_user.email,
         action_name,
         "Payment",
         rcp,
         f"{'Refunded' if payload.is_refund else 'Received'} {payload.amount:.2f} via {payload.method} for {inv.invoice_number}",
+        owner_user_id=current_user.id,
     )
     db.commit()
     db.refresh(payment)
@@ -409,18 +421,23 @@ def record_payment(
 # --- STATISTICS & REPORTS ---
 @router.get("/reports/overview")
 def get_reports_overview(
-    granularity: str = "monthly",  # daily | weekly | monthly | annual
+    granularity: str = "monthly",
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    invoices = db.query(Invoice).options(joinedload(Invoice.patient)).filter(Invoice.status != "Cancelled").all()
-    payments = db.query(Payment).all()
+    uid = current_user.id
+    invoices = (
+        db.query(Invoice)
+        .options(joinedload(Invoice.patient))
+        .filter(Invoice.owner_user_id == uid, Invoice.status != "Cancelled")
+        .all()
+    )
+    payments = db.query(Payment).filter(Payment.owner_user_id == uid).all()
 
     total_billed = round(sum(i.grand_total for i in invoices), 2)
     total_collected = round(sum(i.paid_amount for i in invoices), 2)
     outstanding_balance = round(sum(i.balance_due for i in invoices), 2)
 
-    # Time series buckets
     series_map: dict[str, dict] = {}
     for inv in sorted(invoices, key=lambda x: x.send_date):
         if granularity == "daily":
@@ -438,13 +455,11 @@ def get_reports_overview(
         series_map[key]["collected"] = round(series_map[key]["collected"] + inv.paid_amount, 2)
         series_map[key]["outstanding"] = round(series_map[key]["outstanding"] + inv.balance_due, 2)
 
-    # Breakdown by payment method
     method_totals: dict[str, float] = {}
     for p in payments:
         delta = -p.amount if p.is_refund else p.amount
         method_totals[p.method] = round(method_totals.get(p.method, 0.0) + delta, 2)
 
-    # Outstanding balances list
     outstanding_list = [
         {
             "invoice_id": i.id,
@@ -465,7 +480,7 @@ def get_reports_overview(
         "total_collected": total_collected,
         "outstanding_balance": outstanding_balance,
         "total_invoices": len(invoices),
-        "total_patients": db.query(Patient).count(),
+        "total_patients": db.query(Patient).filter(Patient.owner_user_id == uid).count(),
         "revenue_series": list(series_map.values()),
         "payment_methods": [{"method": k, "amount": v} for k, v in method_totals.items()],
         "outstanding_invoices": outstanding_list,
@@ -480,11 +495,11 @@ def export_report_pdf(
     invoices = (
         db.query(Invoice)
         .options(joinedload(Invoice.patient))
-        .filter(Invoice.status != "Cancelled")
+        .filter(Invoice.owner_user_id == current_user.id, Invoice.status != "Cancelled")
         .order_by(Invoice.send_date.desc())
         .all()
     )
-    clinic = db.query(ClinicSettings).first() or ClinicSettings()
+    clinic = ensure_user_clinic_settings(db, current_user)
     pdf_bytes = build_financial_report_pdf(invoices, clinic)
     return Response(
         content=pdf_bytes,
@@ -501,11 +516,11 @@ def export_report_excel(
     invoices = (
         db.query(Invoice)
         .options(joinedload(Invoice.patient))
-        .filter(Invoice.status != "Cancelled")
+        .filter(Invoice.owner_user_id == current_user.id, Invoice.status != "Cancelled")
         .order_by(Invoice.send_date.desc())
         .all()
     )
-    clinic = db.query(ClinicSettings).first() or ClinicSettings()
+    clinic = ensure_user_clinic_settings(db, current_user)
     xlsx_bytes = build_financial_report_excel(invoices, clinic)
     return Response(
         content=xlsx_bytes,
