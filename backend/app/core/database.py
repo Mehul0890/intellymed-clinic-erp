@@ -3,7 +3,7 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 from app.core.config import settings
 
 is_sqlite = settings.DATABASE_URL.startswith("sqlite")
-connect_args = {"check_same_thread": False} if is_sqlite else {}
+connect_args = {"check_same_thread": False} if is_sqlite else {"prepare_threshold": 0}
 
 engine = create_engine(
     settings.DATABASE_URL,
@@ -57,11 +57,11 @@ def apply_postgres_rls_policies() -> None:
                     f"""
                     CREATE POLICY {tbl}_owner_isolation ON {tbl}
                     USING (
-                        current_setting('app.current_user_id', true) IS NULL
+                        NULLIF(current_setting('app.current_user_id', true), '') IS NULL
                         OR owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer
                     )
                     WITH CHECK (
-                        current_setting('app.current_user_id', true) IS NULL
+                        NULLIF(current_setting('app.current_user_id', true), '') IS NULL
                         OR owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer
                     );
                     """
