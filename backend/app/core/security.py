@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import os
 import re
-import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -48,27 +47,6 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
-def generate_six_digit_otp() -> str:
-    return f"{secrets.randbelow(1_000_000):06d}"
-
-
-def hash_otp(email: str, purpose: str, otp: str) -> str:
-    salt = secrets.token_hex(16)
-    msg = f"{email.lower()}:{purpose}:{otp}:{salt}".encode("utf-8")
-    digest = hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
-    return f"{salt}${digest}"
-
-
-def verify_otp_hash(email: str, purpose: str, otp: str, stored_hash: str) -> bool:
-    try:
-        salt, expected = stored_hash.split("$", 1)
-        msg = f"{email.lower()}:{purpose}:{otp}:{salt}".encode("utf-8")
-        actual = hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(actual, expected)
-    except Exception:
-        return False
-
-
 def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
@@ -81,19 +59,6 @@ def create_access_token(user_id: int, role: str, email: str, token_version: int)
         "email": email,
         "tv": token_version,
         "type": "access",
-        "exp": expire,
-    }
-    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-
-
-def create_password_reset_token(user_id: int, email: str, token_version: int) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=10)
-    payload = {
-        "sub": str(user_id),
-        "email": email,
-        "tv": token_version,
-        "type": "password_reset",
-        "jti": secrets.token_hex(12),
         "exp": expire,
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
@@ -135,10 +100,10 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload.")
 
     user = db.query(User).filter(User.id == int(user_id)).first()
-    if not user or not user.is_active or user.account_status != "active" or not user.email_verified:
+    if not user or not user.is_active or user.account_status != "active":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Account is inactive, suspended, or unverified.",
+            detail="Account is inactive or suspended.",
         )
     if token_ver != user.token_version:
         raise HTTPException(

@@ -27,11 +27,9 @@ def get_test_outbox() -> List[Dict[str, str]]:
     return list(_TEST_OUTBOX)
 
 
-def _render_otp_email(title: str, subtitle: str, otp: str, expiry_minutes: int, warning: str) -> tuple[str, str]:
-    safe_title = html.escape(title)
-    safe_sub = html.escape(subtitle)
-    safe_otp = html.escape(otp)
-    safe_warn = html.escape(warning)
+def _render_reset_link_email(full_name: str, reset_url: str, expiry_minutes: int) -> tuple[str, str]:
+    safe_name = html.escape(full_name or "there")
+    safe_url = html.escape(reset_url)
 
     html_body = f"""<!doctype html>
 <html>
@@ -47,15 +45,21 @@ def _render_otp_email(title: str, subtitle: str, otp: str, expiry_minutes: int, 
       </tr>
       <tr>
         <td style="padding:28px;">
-          <h1 style="margin:0 0 8px;font-size:20px;font-weight:800;color:#111111;">{safe_title}</h1>
-          <p style="margin:0 0 22px;font-size:14px;line-height:1.5;color:#5A5852;">{safe_sub}</p>
-          <div style="background:#FAF8F2;border:1px dashed #111111;border-radius:16px;padding:18px;text-align:center;margin-bottom:20px;">
-            <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.12em;color:#7B7973;">Your 6-Digit Verification Code</div>
-            <div style="margin-top:8px;font-size:34px;font-weight:800;letter-spacing:0.25em;color:#111111;">{safe_otp}</div>
-            <div style="margin-top:8px;font-size:12px;font-weight:600;color:#B45309;">Expires in {expiry_minutes} minutes</div>
+          <h1 style="margin:0 0 8px;font-size:20px;font-weight:800;color:#111111;">Reset Your Password</h1>
+          <p style="margin:0 0 20px;font-size:14px;line-height:1.5;color:#5A5852;">
+            Hi {safe_name}, click the button below to choose a new password for your IntellyMed Clinic ERP account.
+          </p>
+          <div style="text-align:center;margin:24px 0;">
+            <a href="{safe_url}" style="display:inline-block;background:#111111;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:14px;padding:14px 28px;border-radius:999px;">
+              Reset Password
+            </a>
           </div>
+          <p style="margin:0 0 12px;font-size:12px;color:#7B7973;word-break:break-all;">
+            Or copy and paste this secure link into your browser:<br/>
+            <a href="{safe_url}" style="color:#111111;">{safe_url}</a>
+          </p>
           <div style="background:#FFF1F2;border-radius:12px;padding:12px 14px;font-size:12px;line-height:1.5;color:#881337;">
-            <strong>Security Notice:</strong> {safe_warn}
+            <strong>Expires in {expiry_minutes} minutes.</strong> If you did not request a password reset, you can safely ignore this email.
           </div>
         </td>
       </tr>
@@ -69,11 +73,11 @@ def _render_otp_email(title: str, subtitle: str, otp: str, expiry_minutes: int, 
 </html>"""
 
     text_body = (
-        f"IntellyMed Clinic ERP — {title}\n\n"
-        f"{subtitle}\n\n"
-        f"Verification Code: {otp}\n"
-        f"Expires in {expiry_minutes} minutes.\n\n"
-        f"Security Notice: {warning}\n"
+        f"IntellyMed Clinic ERP — Password Reset\n\n"
+        f"Hi {full_name},\n\n"
+        f"Open this secure link to reset your password (expires in {expiry_minutes} minutes):\n"
+        f"{reset_url}\n\n"
+        f"If you did not request a password reset, please ignore this email.\n"
     )
     return html_body, text_body
 
@@ -104,7 +108,7 @@ def _render_security_notification(subject: str, message: str) -> tuple[str, str]
     return html_body, text_body
 
 
-def send_email(to_email: str, subject: str, html_body: str, text_body: str, otp_for_test: Optional[str] = None) -> None:
+def send_email(to_email: str, subject: str, html_body: str, text_body: str, reset_url_for_test: Optional[str] = None) -> None:
     if is_test_email_capture_enabled():
         _TEST_OUTBOX.append(
             {
@@ -112,12 +116,34 @@ def send_email(to_email: str, subject: str, html_body: str, text_body: str, otp_
                 "subject": subject,
                 "html": html_body,
                 "text": text_body,
-                "otp": otp_for_test or "",
+                "reset_url": reset_url_for_test or "",
             }
         )
         return
 
     from_addr = settings.EMAIL_FROM.strip()
+
+    if settings.SMTP_HOST and from_addr:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = from_addr
+        msg["To"] = to_email
+        msg.set_content(text_body)
+        msg.add_alternative(html_body, subtype="html")
+        try:
+            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=12) as server:
+                if settings.SMTP_USE_TLS:
+                    server.starttls()
+                if settings.SMTP_USER and settings.SMTP_PASSWORD:
+                    server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                server.send_message(msg)
+            return
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"SMTP delivery failed: {exc}",
+            )
+
     if settings.RESEND_API_KEY and from_addr:
         payload = json.dumps(
             {
@@ -154,61 +180,28 @@ def send_email(to_email: str, subject: str, html_body: str, text_body: str, otp_
                 detail=f"Email delivery failed: {exc}",
             )
 
-    if settings.SMTP_HOST and from_addr:
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = from_addr
-        msg["To"] = to_email
-        msg.set_content(text_body)
-        msg.add_alternative(html_body, subtype="html")
-        try:
-            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=12) as server:
-                if settings.SMTP_USE_TLS:
-                    server.starttls()
-                if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                    server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
-                server.send_message(msg)
-            return
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"SMTP delivery failed: {exc}",
-            )
-
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Email service is not configured. Set RESEND_API_KEY & EMAIL_FROM (or SMTP_* variables) on the server.",
+        detail="Password reset email service is not configured. Set SMTP_* or RESEND_API_KEY & EMAIL_FROM on the server.",
     )
 
 
-def send_signup_otp_email(to_email: str, full_name: str, otp: str) -> None:
-    html_body, text_body = _render_otp_email(
-        title=f"Welcome to IntellyMed, {full_name}",
-        subtitle="Use the 6-digit verification code below to verify your email address and activate your clinic account.",
-        otp=otp,
-        expiry_minutes=settings.OTP_EXPIRE_MINUTES,
-        warning="Never share this verification code with anyone. IntellyMed staff will never ask for your OTP.",
+def send_password_reset_link_email(to_email: str, full_name: str, reset_url: str) -> None:
+    html_body, text_body = _render_reset_link_email(full_name, reset_url, settings.RESET_TOKEN_EXPIRE_MINUTES)
+    send_email(
+        to_email,
+        "Reset your IntellyMed Clinic ERP password",
+        html_body,
+        text_body,
+        reset_url_for_test=reset_url,
     )
-    send_email(to_email, "Verify your IntellyMed Clinic account (6-digit OTP)", html_body, text_body, otp_for_test=otp)
-
-
-def send_password_reset_otp_email(to_email: str, otp: str) -> None:
-    html_body, text_body = _render_otp_email(
-        title="Password Reset Request",
-        subtitle="We received a request to reset the password for your IntellyMed Clinic ERP account. Enter this code to continue.",
-        otp=otp,
-        expiry_minutes=settings.OTP_EXPIRE_MINUTES,
-        warning="If you did not request a password reset, you can safely ignore this email. Your existing password remains unchanged.",
-    )
-    send_email(to_email, "IntellyMed Password Reset Verification Code", html_body, text_body, otp_for_test=otp)
 
 
 def send_security_notification_email(to_email: str, subject: str, message: str) -> None:
-    if not is_test_email_capture_enabled() and not ((settings.RESEND_API_KEY or settings.SMTP_HOST) and settings.EMAIL_FROM):
+    if not is_test_email_capture_enabled() and not ((settings.SMTP_HOST or settings.RESEND_API_KEY) and settings.EMAIL_FROM):
         return
     html_body, text_body = _render_security_notification(subject, message)
     try:
         send_email(to_email, subject, html_body, text_body)
     except Exception:
-        # Notification failures should not block completed security actions
         pass

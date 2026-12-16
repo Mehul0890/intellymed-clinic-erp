@@ -40,16 +40,13 @@ class User(Base):
     created_at = Column(DateTime, default=utcnow, nullable=False)
 
 
-class OtpChallenge(Base):
-    __tablename__ = "otp_challenges"
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
 
     id = Column(Integer, primary_key=True, index=True)
-    email = Column(String(160), nullable=False, index=True)
-    purpose = Column(String(32), nullable=False, index=True)  # signup | reset_password
-    otp_hash = Column(String(128), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
     expires_at = Column(DateTime, nullable=False)
-    attempts = Column(Integer, default=0, nullable=False)
-    max_attempts = Column(Integer, default=5, nullable=False)
     used_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow, nullable=False)
 

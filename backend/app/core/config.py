@@ -19,7 +19,6 @@ def _resolve_secret_key() -> str:
     env_key = os.environ.get("SECRET_KEY") or os.environ.get("CLINIC_SECRET_KEY")
     if env_key:
         return env_key
-    # Ephemeral runtime key if none is configured; set SECRET_KEY in production.
     return secrets.token_urlsafe(48)
 
 
@@ -41,23 +40,25 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
-    OTP_EXPIRE_MINUTES: int = 5
-    OTP_RESEND_COOLDOWN_SECONDS: int = 60
-    OTP_MAX_ATTEMPTS: int = 5
+    RESET_TOKEN_EXPIRE_MINUTES: int = 15
 
     IS_PRODUCTION: bool = bool(
         os.environ.get("VERCEL_ENV") == "production" or os.environ.get("ENVIRONMENT") == "production"
     )
 
+    APP_URL: str = os.environ.get(
+        "APP_URL",
+        "https://intellymed-clinic-erp.vercel.app" if os.environ.get("VERCEL") else "http://localhost:5173",
+    )
+
     DATABASE_URL: str = _normalize_database_url()
 
-    # CORS origins (comma-separated)
     ALLOWED_ORIGINS_RAW: str = os.environ.get(
         "ALLOWED_ORIGINS",
         "http://localhost:5173,http://127.0.0.1:5173,https://intellymed-clinic-erp.vercel.app",
     )
 
-    # Email configuration (Resend primary, Custom SMTP fallback)
+    # Email configuration for password reset links & security alerts (Custom SMTP or Resend)
     RESEND_API_KEY: str = os.environ.get("RESEND_API_KEY", "")
     EMAIL_FROM: str = os.environ.get("EMAIL_FROM", "")
     SMTP_HOST: str = os.environ.get("SMTP_HOST", "")

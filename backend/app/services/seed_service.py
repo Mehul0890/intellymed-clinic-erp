@@ -1,3 +1,4 @@
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -6,7 +7,7 @@ from app.models.models import AuditLog, ClinicSettings, SecurityEvent, User
 
 
 def ensure_user_clinic_settings(db: Session, user: User) -> ClinicSettings:
-    """Create a clean default clinic settings row for a verified user if missing."""
+    """Create a clean default clinic settings row for a user if missing."""
     existing = db.query(ClinicSettings).filter(ClinicSettings.owner_user_id == user.id).first()
     if existing:
         return existing
@@ -28,11 +29,39 @@ def ensure_user_clinic_settings(db: Session, user: User) -> ClinicSettings:
     return cs
 
 
+def migrate_existing_users(db: Session) -> None:
+    """
+    Safely migrate any existing pending accounts to active status without touching
+    passwords, user IDs, roles, or existing clinic data. Drop obsolete otp_challenges table if present.
+    """
+    pending_users = db.query(User).filter(User.account_status == "pending").all()
+    for u in pending_users:
+        u.account_status = "active"
+        u.email_verified = True
+        u.is_active = True
+        ensure_user_clinic_settings(db, u)
+    if pending_users:
+        db.add(
+            SecurityEvent(
+                event_type="USER_MIGRATION_OTP_REMOVED",
+                details=f"Migrated {len(pending_users)} existing pending account(s) to active status.",
+            )
+        )
+        db.commit()
+
+    inspector = inspect(db.bind)
+    if "otp_challenges" in inspector.get_table_names():
+        db.execute(text("DROP TABLE IF EXISTS otp_challenges;"))
+        db.commit()
+
+
 def seed_database_if_empty(db: Session) -> None:
     """
     Bootstrap ONLY an explicit environment-configured admin account if provided.
     Never creates hardcoded demo accounts, demo passwords, or fake clinic analytics.
     """
+    migrate_existing_users(db)
+
     if not settings.ADMIN_EMAIL or not settings.ADMIN_PASSWORD:
         return
 

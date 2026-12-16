@@ -23,26 +23,6 @@ class SignupRequest(BaseModel):
         return _clean_email(v)
 
 
-class VerifyOtpRequest(BaseModel):
-    email: str = Field(..., min_length=5, max_length=160)
-    otp: str = Field(..., pattern=r"^\d{6}$")
-
-    @field_validator("email")
-    @classmethod
-    def check_email(cls, v: str) -> str:
-        return _clean_email(v)
-
-
-class ResendOtpRequest(BaseModel):
-    email: str = Field(..., min_length=5, max_length=160)
-    purpose: str = Field(default="signup", pattern="^(signup|reset_password)$")
-
-    @field_validator("email")
-    @classmethod
-    def check_email(cls, v: str) -> str:
-        return _clean_email(v)
-
-
 class LoginRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=160)
     password: str = Field(..., min_length=1, max_length=128)
@@ -62,13 +42,8 @@ class ForgotPasswordRequest(BaseModel):
         return _clean_email(v)
 
 
-class VerifyResetOtpResponse(BaseModel):
-    reset_token: str
-    message: str
-
-
 class ResetPasswordRequest(BaseModel):
-    reset_token: str = Field(..., min_length=10)
+    reset_token: str = Field(..., min_length=16)
     new_password: str = Field(..., min_length=8, max_length=128)
     confirm_password: str = Field(..., min_length=8, max_length=128)
 

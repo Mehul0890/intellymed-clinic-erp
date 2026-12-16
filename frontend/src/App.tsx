@@ -36,6 +36,10 @@ import {
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [bootstrapping, setBootstrapping] = useState(true);
+  const [resetTokenParam, setResetTokenParam] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('reset_token');
+  });
   const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchScope>('patients');
@@ -66,6 +70,10 @@ export function App() {
 
   useEffect(() => {
     let active = true;
+    if (resetTokenParam) {
+      setBootstrapping(false);
+      return;
+    }
     tryRefreshSession()
       .then((refreshedUser) => {
         if (active && refreshedUser) {
@@ -78,7 +86,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [resetTokenParam]);
 
   const refreshCoreData = useCallback(
     async (range = dateRange) => {
@@ -247,10 +255,18 @@ export function App() {
     );
   }
 
-  if (!user) {
+  if (!user || resetTokenParam) {
     return (
       <LoginPage
+        initialResetToken={resetTokenParam}
+        onClearResetToken={() => {
+          setResetTokenParam(null);
+          const url = new URL(window.location.href);
+          url.searchParams.delete('reset_token');
+          window.history.replaceState({}, '', url.pathname + url.search);
+        }}
         onSuccess={(loggedInUser) => {
+          setResetTokenParam(null);
           setUser(loggedInUser);
           setActiveModule('dashboard');
           notify('success', `Welcome, ${loggedInUser.full_name}`);

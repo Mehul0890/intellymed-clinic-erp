@@ -6,8 +6,6 @@ import {
   ArrowRight,
   Loader2,
   ShieldCheck,
-  KeyRound,
-  RefreshCw,
   ArrowLeft,
   CheckCircle2,
 } from 'lucide-react';
@@ -15,47 +13,45 @@ import { api, setAuthSession } from '../services/api';
 import { User } from '../types';
 
 interface LoginPageProps {
+  initialResetToken?: string | null;
+  onClearResetToken?: () => void;
   onSuccess: (user: User) => void;
 }
 
-type AuthMode =
-  | 'login'
-  | 'signup'
-  | 'verify_signup_otp'
-  | 'forgot_email'
-  | 'forgot_otp'
-  | 'forgot_new_password';
+type AuthMode = 'login' | 'signup' | 'forgot_email' | 'reset_password_link';
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
-  const [mode, setMode] = useState<AuthMode>('login');
+export const LoginPage: React.FC<LoginPageProps> = ({
+  initialResetToken,
+  onClearResetToken,
+  onSuccess,
+}) => {
+  const [mode, setMode] = useState<AuthMode>(initialResetToken ? 'reset_password_link' : 'login');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [otp, setOtp] = useState('');
-  const [resetToken, setResetToken] = useState('');
+  const [resetToken, setResetToken] = useState(initialResetToken || '');
+  const [validatingToken, setValidatingToken] = useState(Boolean(initialResetToken));
 
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const [otpExpirySec, setOtpExpirySec] = useState(0);
-
   useEffect(() => {
-    if (resendCooldown <= 0 && otpExpirySec <= 0) return;
-    const timer = setInterval(() => {
-      setResendCooldown((c) => Math.max(0, c - 1));
-      setOtpExpirySec((e) => Math.max(0, e - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [resendCooldown, otpExpirySec]);
-
-  const formatTimer = (secs: number) => {
-    const m = Math.floor(secs / 60);
-    const s = secs % 60;
-    return `${m}:${String(s).padStart(2, '0')}`;
-  };
+    if (!initialResetToken) return;
+    setResetToken(initialResetToken);
+    setMode('reset_password_link');
+    setValidatingToken(true);
+    api
+      .get<{ valid: boolean }>(`/auth/reset-password/validate?token=${encodeURIComponent(initialResetToken)}`)
+      .then(() => {
+        setError('');
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'This password reset link is invalid or has expired.');
+      })
+      .finally(() => setValidatingToken(false));
+  }, [initialResetToken]);
 
   const resetMessages = () => {
     setError('');
@@ -74,11 +70,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
       setAuthSession(res.access_token);
       onSuccess(res.user);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Login failed';
-      setError(msg);
-      if (msg.toLowerCase().includes('verify your email')) {
-        setMode('verify_signup_otp');
-      }
+      setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
       setLoading(false);
     }
@@ -93,61 +85,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
     }
     setLoading(true);
     try {
-      const res = await api.post<{
-        message: string;
-        email: string;
-        expires_in_seconds: number;
-        resend_cooldown_seconds: number;
-      }>('/auth/signup', {
+      const res = await api.post<{ access_token: string; user: User }>('/auth/signup', {
         full_name: fullName,
         email,
         password,
         confirm_password: confirmPassword,
       });
-      setInfo(res.message);
-      setOtp('');
-      setOtpExpirySec(res.expires_in_seconds || 300);
-      setResendCooldown(res.resend_cooldown_seconds || 60);
-      setMode('verify_signup_otp');
+      setAuthSession(res.access_token);
+      onSuccess(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerifySignupOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    resetMessages();
-    setLoading(true);
-    try {
-      const res = await api.post<{ message: string }>('/auth/verify-otp', { email, otp });
-      setInfo(res.message);
-      setPassword('');
-      setConfirmPassword('');
-      setOtp('');
-      setMode('login');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'OTP verification failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleResendOtp = async (purpose: 'signup' | 'reset_password') => {
-    if (resendCooldown > 0) return;
-    resetMessages();
-    setLoading(true);
-    try {
-      const res = await api.post<{ message: string; resend_cooldown_seconds: number }>('/auth/resend-otp', {
-        email,
-        purpose,
-      });
-      setInfo(res.message);
-      setOtpExpirySec(300);
-      setResendCooldown(res.resend_cooldown_seconds || 60);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not resend OTP');
     } finally {
       setLoading(false);
     }
@@ -158,37 +105,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
     resetMessages();
     setLoading(true);
     try {
-      const res = await api.post<{ message: string; expires_in_seconds: number }>('/auth/forgot-password', {
-        email,
-      });
+      const res = await api.post<{ message: string }>('/auth/forgot-password', { email });
       setInfo(res.message);
-      setOtp('');
-      setOtpExpirySec(res.expires_in_seconds || 300);
-      setResendCooldown(60);
-      setMode('forgot_otp');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleVerifyResetOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    resetMessages();
-    setLoading(true);
-    try {
-      const res = await api.post<{ reset_token: string; message: string }>('/auth/verify-reset-otp', {
-        email,
-        otp,
-      });
-      setResetToken(res.reset_token);
-      setInfo(res.message);
-      setPassword('');
-      setConfirmPassword('');
-      setMode('forgot_new_password');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid reset code');
     } finally {
       setLoading(false);
     }
@@ -212,7 +132,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
       setPassword('');
       setConfirmPassword('');
       setResetToken('');
-      setOtp('');
+      onClearResetToken?.();
       setMode('login');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Password reset failed');
@@ -243,8 +163,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
               Secure Clinic Billing, Patients &amp; Practice Operations.
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-white/65">
-              Private workspace per verified practitioner account with encrypted sessions, OTP
-              email verification, and strict data isolation.
+              Private workspace per registered practitioner account with encrypted sessions,
+              role-based access control, and strict data isolation.
             </p>
           </div>
 
@@ -253,8 +173,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
               <ShieldCheck className="h-4 w-4" /> Security Standards
             </div>
             <ul className="space-y-1 text-[11px] text-white/65">
-              <li>• 6-digit time-limited email OTP verification</li>
               <li>• Salted PBKDF2 password hashing &amp; HttpOnly sessions</li>
+              <li>• Secure password reset links with single-use expiry</li>
               <li>• Isolated private clinical &amp; billing records</li>
             </ul>
           </div>
@@ -266,7 +186,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
             <>
               <h2 className="text-2xl font-extrabold text-clinic-black">Sign in to your clinic</h2>
               <p className="mt-1 text-sm text-clinic-muted">
-                Enter your verified email address and password.
+                Enter your registered email address and password.
               </p>
             </>
           )}
@@ -275,16 +195,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
             <>
               <h2 className="text-2xl font-extrabold text-clinic-black">Create your account</h2>
               <p className="mt-1 text-sm text-clinic-muted">
-                Register with a valid email. A 6-digit verification code will be sent.
-              </p>
-            </>
-          )}
-
-          {(mode === 'verify_signup_otp' || mode === 'forgot_otp') && (
-            <>
-              <h2 className="text-2xl font-extrabold text-clinic-black">Verify your email</h2>
-              <p className="mt-1 text-sm text-clinic-muted">
-                Enter the 6-digit OTP sent to <strong className="text-clinic-black">{email}</strong>.
+                Sign up with your name, email, and a strong password to open your dashboard.
               </p>
             </>
           )}
@@ -293,14 +204,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
             <>
               <h2 className="text-2xl font-extrabold text-clinic-black">Reset your password</h2>
               <p className="mt-1 text-sm text-clinic-muted">
-                Enter your registered email address to receive a 6-digit verification code.
+                Enter your registered email address and we will send you a secure password reset link.
               </p>
             </>
           )}
 
-          {mode === 'forgot_new_password' && (
+          {mode === 'reset_password_link' && (
             <>
-              <h2 className="text-2xl font-extrabold text-clinic-black">Choose a new password</h2>
+              <h2 className="text-2xl font-extrabold text-clinic-black">Set a new password</h2>
               <p className="mt-1 text-sm text-clinic-muted">
                 Use at least 8 characters with uppercase, lowercase, and a number or symbol.
               </p>
@@ -423,7 +334,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-clinic-charcoal">
-                  Gmail / Email Address
+                  Email Address
                 </label>
                 <div className="relative">
                   <Mail className="absolute left-4 top-3 h-4 w-4 text-clinic-muted" />
@@ -433,7 +344,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 py-2.5 pl-11 pr-4 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
-                    placeholder="name@gmail.com"
+                    placeholder="name@clinic.com"
                   />
                 </div>
               </div>
@@ -474,7 +385,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                 disabled={loading}
                 className="flex w-full items-center justify-center gap-2 rounded-full bg-clinic-black py-3 text-sm font-bold text-white transition hover:bg-clinic-charcoal disabled:opacity-60"
               >
-                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Send 6-Digit Verification OTP'}
+                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Sign Up & Open Dashboard'}
               </button>
 
               <div className="pt-1 text-center text-xs text-clinic-muted">
@@ -493,71 +404,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
             </form>
           )}
 
-          {/* OTP VERIFICATION SCREEN (SIGNUP & FORGOT PASSWORD) */}
-          {(mode === 'verify_signup_otp' || mode === 'forgot_otp') && (
-            <form
-              onSubmit={mode === 'verify_signup_otp' ? handleVerifySignupOtp : handleVerifyResetOtp}
-              className="mt-6 space-y-4"
-            >
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-xs">
-                  <label className="font-semibold text-clinic-charcoal">6-Digit OTP Code</label>
-                  {otpExpirySec > 0 && (
-                    <span className="font-bold text-amber-700">
-                      Expires in {formatTimer(otpExpirySec)}
-                    </span>
-                  )}
-                </div>
-                <div className="relative">
-                  <KeyRound className="absolute left-4 top-3.5 h-4 w-4 text-clinic-muted" />
-                  <input
-                    required
-                    type="text"
-                    inputMode="numeric"
-                    pattern="\d{6}"
-                    maxLength={6}
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 py-3 pl-11 pr-4 text-center text-lg font-extrabold tracking-[0.35em] focus:border-clinic-black focus:bg-white focus:outline-none"
-                    placeholder="000000"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading || otp.length !== 6}
-                className="flex w-full items-center justify-center gap-2 rounded-full bg-clinic-black py-3.5 text-sm font-bold text-white transition hover:bg-clinic-charcoal disabled:opacity-60"
-              >
-                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Verify 6-Digit Code'}
-              </button>
-
-              <div className="flex items-center justify-between pt-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetMessages();
-                    setMode('login');
-                  }}
-                  className="inline-flex items-center gap-1 font-semibold text-clinic-muted hover:text-clinic-black"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" /> Back to sign in
-                </button>
-
-                <button
-                  type="button"
-                  disabled={resendCooldown > 0 || loading}
-                  onClick={() => handleResendOtp(mode === 'verify_signup_otp' ? 'signup' : 'reset_password')}
-                  className="inline-flex items-center gap-1.5 font-bold text-clinic-black disabled:opacity-45"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* FORGOT PASSWORD STEP 1: EMAIL */}
+          {/* FORGOT PASSWORD STEP 1: EMAIL LINK REQUEST */}
           {mode === 'forgot_email' && (
             <form onSubmit={handleForgotEmail} className="mt-6 space-y-4">
               <div>
@@ -572,7 +419,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 py-3 pl-11 pr-4 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
-                    placeholder="name@gmail.com"
+                    placeholder="name@clinic.com"
                   />
                 </div>
               </div>
@@ -582,7 +429,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                 disabled={loading}
                 className="flex w-full items-center justify-center gap-2 rounded-full bg-clinic-black py-3.5 text-sm font-bold text-white transition hover:bg-clinic-charcoal disabled:opacity-60"
               >
-                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Send Password Reset Code'}
+                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Send Password Reset Link'}
               </button>
 
               <button
@@ -598,45 +445,65 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
             </form>
           )}
 
-          {/* FORGOT PASSWORD STEP 3: NEW PASSWORD */}
-          {mode === 'forgot_new_password' && (
+          {/* FORGOT PASSWORD STEP 2: NEW PASSWORD FROM RESET LINK */}
+          {mode === 'reset_password_link' && (
             <form onSubmit={handleResetPassword} className="mt-6 space-y-4">
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-clinic-charcoal">
-                  New Password
-                </label>
-                <input
-                  required
-                  type="password"
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 px-4 py-3 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
-                  placeholder="Min 8 chars, uppercase, lowercase, number/symbol"
-                />
-              </div>
+              {validatingToken ? (
+                <div className="flex items-center gap-2 text-xs font-semibold text-clinic-muted">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Verifying reset link...
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-clinic-charcoal">
+                      New Password
+                    </label>
+                    <input
+                      required
+                      type="password"
+                      minLength={8}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 px-4 py-3 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
+                      placeholder="Min 8 chars, uppercase, lowercase, number/symbol"
+                    />
+                  </div>
 
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-clinic-charcoal">
-                  Confirm New Password
-                </label>
-                <input
-                  required
-                  type="password"
-                  minLength={8}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 px-4 py-3 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
-                  placeholder="Repeat new password"
-                />
-              </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-clinic-charcoal">
+                      Confirm New Password
+                    </label>
+                    <input
+                      required
+                      type="password"
+                      minLength={8}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="w-full rounded-2xl border border-clinic-border bg-clinic-cream/50 px-4 py-3 text-sm font-medium focus:border-clinic-black focus:bg-white focus:outline-none"
+                      placeholder="Repeat new password"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="flex w-full items-center justify-center gap-2 rounded-full bg-clinic-black py-3.5 text-sm font-bold text-white transition hover:bg-clinic-charcoal disabled:opacity-60"
+                  >
+                    {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save New Password'}
+                  </button>
+                </>
+              )}
 
               <button
-                type="submit"
-                disabled={loading}
-                className="flex w-full items-center justify-center gap-2 rounded-full bg-clinic-black py-3.5 text-sm font-bold text-white transition hover:bg-clinic-charcoal disabled:opacity-60"
+                type="button"
+                onClick={() => {
+                  resetMessages();
+                  onClearResetToken?.();
+                  setMode('login');
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-clinic-muted hover:text-clinic-black"
               >
-                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save New Password'}
+                <ArrowLeft className="h-3.5 w-3.5" /> Back to sign in
               </button>
             </form>
           )}
