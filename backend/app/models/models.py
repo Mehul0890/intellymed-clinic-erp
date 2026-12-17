@@ -24,7 +24,7 @@ class User(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     uid = Column(String(36), unique=True, nullable=False, default=lambda: str(uuid.uuid4()), index=True)
-    username = Column(String(64), unique=True, nullable=False, index=True)
+    username = Column(String(160), unique=True, nullable=False, index=True)
     full_name = Column(String(120), nullable=False)
     email = Column(String(160), unique=True, nullable=False, index=True)
     password_hash = Column(String(256), nullable=False)

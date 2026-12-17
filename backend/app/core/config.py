@@ -23,7 +23,12 @@ def _resolve_secret_key() -> str:
 
 
 def _normalize_database_url() -> str:
-    raw = os.environ.get("DATABASE_URL", "").strip()
+    raw = (
+        os.environ.get("DATABASE_URL")
+        or os.environ.get("POSTGRES_URL")
+        or os.environ.get("POSTGRES_PRISMA_URL")
+        or ""
+    ).strip()
     if raw:
         if raw.startswith("postgres://"):
             return "postgresql+psycopg://" + raw[len("postgres://"):]

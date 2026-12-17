@@ -5,10 +5,16 @@ from app.core.config import settings
 is_sqlite = settings.DATABASE_URL.startswith("sqlite")
 connect_args = {"check_same_thread": False} if is_sqlite else {"prepare_threshold": 0}
 
+engine_kwargs = {
+    "connect_args": connect_args,
+    "pool_pre_ping": True,
+}
+if not is_sqlite:
+    engine_kwargs["pool_recycle"] = 300
+
 engine = create_engine(
     settings.DATABASE_URL,
-    connect_args=connect_args,
-    pool_pre_ping=True,
+    **engine_kwargs,
 )
 
 if is_sqlite:
@@ -49,6 +55,7 @@ def apply_postgres_rls_policies() -> None:
     if is_sqlite:
         return
     with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(9482716);"))
         for tbl in USER_OWNED_TABLES:
             conn.execute(text(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;"))
             conn.execute(text(f"DROP POLICY IF EXISTS {tbl}_owner_isolation ON {tbl};"))

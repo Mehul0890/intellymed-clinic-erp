@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import threading
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.database import Base, SessionLocal, apply_postgres_rls_policies, engine, is_sqlite
@@ -23,7 +24,12 @@ def ensure_initialized() -> None:
     with _init_lock:
         if _initialized:
             return
-        Base.metadata.create_all(bind=engine)
+        if is_sqlite:
+            Base.metadata.create_all(bind=engine)
+        else:
+            with engine.begin() as conn:
+                conn.execute(text("SELECT pg_advisory_xact_lock(9482715);"))
+                Base.metadata.create_all(bind=conn)
         apply_postgres_rls_policies()
         db = SessionLocal()
         try:
